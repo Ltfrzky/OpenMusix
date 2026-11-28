@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, render } from "@testing-library/svelte";
-afterEach(() => cleanup());
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 import Overlay from "./Overlay.svelte";
 import { PRESETS } from "../lib/presets";
 import type { LyricsStatus, Snapshot } from "../lib/types";
@@ -79,4 +79,33 @@ test("plain lyrics romanized per line", () => {
 test("widget view also renders roman", () => {
   const { container } = render(Overlay, { snapshot: snap(zh, on("below")), pinnedMode: "widget" });
   expect(container.querySelector(".om-roman")?.textContent).toBe("nǐ hǎo");
+});
+
+
+test("hideWhenIdle hides after five paused seconds and restores on resume", async () => {
+  vi.useFakeTimers();
+  const playing = snap(synced, { hideWhenIdle: true });
+  const paused = { ...playing, nowPlaying: { ...playing.nowPlaying!, isPlaying: false } };
+  const { container, rerender } = render(Overlay, { snapshot: paused });
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(container.querySelector(".om-root.paused")).not.toBeNull();
+  await rerender({ snapshot: { ...paused } });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(container.querySelector(".om-root")).toBeNull();
+  await rerender({ snapshot: playing });
+  expect(container.querySelector(".om-root")).not.toBeNull();
+});
+
+test("pause timeout is cancelled on resume and pause remains dimmed when disabled", async () => {
+  vi.useFakeTimers();
+  const playing = snap(synced, { hideWhenIdle: true });
+  const paused = { ...playing, nowPlaying: { ...playing.nowPlaying!, isPlaying: false } };
+  const { container, rerender } = render(Overlay, { snapshot: paused });
+  await vi.advanceTimersByTimeAsync(4000);
+  await rerender({ snapshot: playing });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(container.querySelector(".om-root")).not.toBeNull();
+  await rerender({ snapshot: { ...paused, hideWhenIdle: false } });
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(container.querySelector(".om-root.paused")).not.toBeNull();
 });

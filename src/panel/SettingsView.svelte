@@ -94,7 +94,7 @@
       </button>
       {#if hotkeyError}<p class="hint err">{hotkeyError}</p>{/if}
     </div>
-    <label class="switch"><span>Hide the overlay when nothing is playing</span><input type="checkbox" checked={settings.hideWhenIdle} onchange={(e) => onSave({ hideWhenIdle: e.currentTarget.checked })} /></label>
+    <label class="switch"><span>Hide the overlay when paused or nothing is playing</span><input type="checkbox" checked={settings.hideWhenIdle} onchange={(e) => onSave({ hideWhenIdle: e.currentTarget.checked })} /></label>
     <label class="switch"><span>Show plain lyrics when no synced version exists</span><input type="checkbox" checked={settings.showPlainLyrics} onchange={(e) => onSave({ showPlainLyrics: e.currentTarget.checked })} /></label>
   </section>
 

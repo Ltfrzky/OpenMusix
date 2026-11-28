@@ -31,6 +31,17 @@
   const mode: Mode = $derived(pinnedMode ?? snapshot?.mode ?? "focus");
   const style = $derived(snapshot ? snapshot.styles[mode] : null);
   const np = $derived(snapshot?.nowPlaying ?? null);
+  const paused = $derived(np !== null && !np.isPlaying);
+  const trackKey = $derived(snapshot?.trackKey);
+  let pausedLong = $state(false);
+  $effect(() => {
+    // A new song starts its own pause grace period; ordinary snapshots don't reset it.
+    trackKey;
+    pausedLong = false;
+    if (!paused) return;
+    const timer = setTimeout(() => (pausedLong = true), 5000);
+    return () => clearTimeout(timer);
+  });
   const result = $derived(snapshot?.lyrics.status === "ready" ? snapshot.lyrics.result : null);
   const lines: LyricLine[] = $derived(result?.kind === "synced" ? result.value : []);
 
@@ -63,7 +74,7 @@
   });
 </script>
 
-{#if snapshot && style && !(np === null && snapshot.hideWhenIdle)}
+{#if snapshot && style && !(snapshot.hideWhenIdle && (np === null || pausedLong))}
   <div
     class="om-root"
     class:idle={disconnected || np === null}

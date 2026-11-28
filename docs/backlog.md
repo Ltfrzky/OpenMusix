@@ -128,7 +128,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
   - On a side-effect failure, the field is restored to its old value (as for the hotkey) and the error is returned. The reloaded settings show the old value.
   - Extract a testable helper, e.g. `apply_side_effects(old, new, effects: &impl Effects)`, with a fake that fails. A cargo test asserts the rollback for autostart and the floating window.
 
-### B-7 · "Hide when nothing is playing" has no visible effect
+### B-7 · Done · "Hide when nothing is playing" has no visible effect — **Sprint 2**
 - **Type:** Bug · **Priority:** P2 · **Effort:** S
 - **Rationale:** In `src/overlay/Overlay.svelte`, when `nowPlaying` is `null` the root already gets `class:idle` (`:68`), which sets `opacity: 0` (`:98-101`), and it renders nothing inside (`{#if np}` at `:74`). `hideWhenIdle` (`:65`) only removes a div that is already empty and invisible, so the Settings switch ("Hide the overlay when nothing is playing", `SettingsView.svelte:96`) changes nothing on stream. Meanwhile a paused player, the common "idle" case (a paused browser tab still owns the media session), keeps the overlay at 45 % opacity indefinitely (`:95-97`).
 - **Acceptance criteria:**
