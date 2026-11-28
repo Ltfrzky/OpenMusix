@@ -18,3 +18,8 @@ test("HTTP sources ignore the app port query", () => {
 test("HTTPS uses secure endpoints", () => {
   expect(overlayEndpoints(new URL("https://example.com/overlay"))).toEqual({ wsUrl: "wss://example.com/ws", artBase: "https://example.com" });
 });
+
+test.each(["http://tauri.localhost", "https://tauri.localhost", "http://localhost:1420"])("Tauri runtime at %s uses the configured server", (origin) => {
+  expect(overlayEndpoints(new URL(origin + "/overlay.html?float=1&port=9000"), true))
+    .toEqual({ wsUrl: "ws://127.0.0.1:9000/ws", artBase: "http://127.0.0.1:9000" });
+});

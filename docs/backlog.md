@@ -43,6 +43,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
   - Vitest: `applyPort` accepts 80 and rejects 0 / 70000. Cargo: status mapping unit test.
 
 ### B-2 · Done · Overlay connects to the wrong port when opened via `localtest.me` / `localhost` — **Sprint 1**
+- **Implementation note:** Browser sources use their page authority. Explicit Tauri runtime detection preserves the configured loopback endpoint on Windows HTTP(S) app origins and the development server, as well as non-HTTP app origins.
 - **Type:** Bug · **Priority:** P0 · **Effort:** S
 - **Rationale:** `src/overlay/main.ts:12-14` treats the page as "served" only when `location.hostname === "127.0.0.1"`. For every other host it builds `ws://127.0.0.1:${?port ?? 7878}/ws`. The server allows `localhost` and `localtest.me` (`server.rs:66-71`), and the panel hands out `http://localtest.me[:port]/overlay` for TikTok, which never has a `?port=`.
   - Input: port 80, URL `http://localtest.me/overlay` → WebSocket goes to `127.0.0.1:7878` → nothing listens there → the overlay stays blank. Album art also breaks, because `artBase` is `http://127.0.0.1:7878` (`main.ts:18`).
