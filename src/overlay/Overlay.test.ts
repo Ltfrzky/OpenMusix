@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, render } from "@testing-library/svelte";
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 import Overlay from "./Overlay.svelte";
 import { PRESETS } from "../lib/presets";
 import type { LyricsStatus, Snapshot } from "../lib/types";
@@ -108,4 +108,47 @@ test("pause timeout is cancelled on resume and pause remains dimmed when disable
   await rerender({ snapshot: { ...paused, hideWhenIdle: false } });
   await vi.advanceTimersByTimeAsync(6000);
   expect(container.querySelector(".om-root.paused")).not.toBeNull();
+});
+
+
+function animationFrames() {
+  const raf = vi.fn((cb: FrameRequestCallback) => setTimeout(() => cb(performance.now()), 16));
+  vi.stubGlobal("requestAnimationFrame", raf);
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+  return raf;
+}
+
+test.each(["empty", "paused", "idle", "disconnected"])("animation loop stops for %s", async (state) => {
+  vi.useFakeTimers();
+  const raf = animationFrames();
+  const snapshot = snap(state === "empty" ? { status: "ready", result: { kind: "synced", value: [] } } : synced);
+  if (state === "paused") snapshot.nowPlaying!.isPlaying = false;
+  if (state === "idle") snapshot.nowPlaying = null;
+  render(Overlay, { snapshot, disconnected: state === "disconnected" });
+  await vi.advanceTimersByTimeAsync(16);
+  const calls = raf.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(raf).toHaveBeenCalledTimes(calls);
+});
+
+test("playing lyrics advance on time, stop on pause, and restart on resume", async () => {
+  vi.useFakeTimers();
+  const raf = animationFrames();
+  const lyrics: LyricsStatus = { status: "ready", result: { kind: "synced", value: [
+    { timeMs: 0, text: "First" }, { timeMs: 1000, text: "Second" },
+  ] } };
+  const snapshot = snap(lyrics);
+  const { container, rerender } = render(Overlay, { snapshot });
+  await vi.advanceTimersByTimeAsync(992);
+  expect(container.querySelector(".om-line.current")?.textContent?.trim()).toBe("First");
+  await vi.advanceTimersByTimeAsync(16);
+  expect(container.querySelector(".om-line.current")?.textContent?.trim()).toBe("Second");
+  const paused = { ...snapshot, nowPlaying: { ...snapshot.nowPlaying!, positionMs: 1500, sampledAt: Date.now(), isPlaying: false } };
+  await rerender({ snapshot: paused });
+  const calls = raf.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(raf).toHaveBeenCalledTimes(calls);
+  await rerender({ snapshot: { ...paused, nowPlaying: { ...paused.nowPlaying, isPlaying: true, sampledAt: Date.now() } } });
+  await vi.advanceTimersByTimeAsync(16);
+  expect(raf.mock.calls.length).toBeGreaterThan(calls);
 });

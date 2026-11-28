@@ -143,7 +143,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
   - "Same track" means the cleaned titles are equal and either artist key contains the other, the same rule as `passes_guard` with `from_search = true`. Move that rule into a shared helper.
   - Cargo test: PC `{title: "Song", artist: "A"}` plus Spotify `{title: "Song", artist: "A, B"}` → merged `source == Spotify`, using Spotify's position and duration. `pc_wins_on_different_track` still passes.
 
-### I-2 · Stop the 60 fps overlay loop when nothing needs animating
+### I-2 · Done · Stop the 60 fps overlay loop when nothing needs animating — **Sprint 2**
 - **Type:** Improvement · **Priority:** P2 · **Effort:** S
 - **Rationale:** `src/overlay/Overlay.svelte:51-62` runs a `requestAnimationFrame` loop permanently. It runs with no synced lines (`index = -1` each frame), while paused, and while idle. Every OBS browser source and the panel preview each run one. On streaming PCs, CPU in the OBS browser process matters.
 - **Acceptance criteria:**

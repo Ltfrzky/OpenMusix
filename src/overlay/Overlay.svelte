@@ -64,10 +64,11 @@
   $effect(() => {
     const s = snapshot;
     const ls = lines;
+    const animate = !!s?.nowPlaying?.isPlaying && ls.length > 0 && !disconnected;
     let id = 0;
     const loop = () => {
-      index = s && ls.length ? currentLineIndex(ls, effectivePosition(clock, Date.now(), s.globalOffsetMs, s.trackOffsetMs)) : -1;
-      id = raf(loop);
+      index = s?.nowPlaying && ls.length ? currentLineIndex(ls, effectivePosition(clock, Date.now(), s.globalOffsetMs, s.trackOffsetMs)) : -1;
+      if (animate) id = raf(loop);
     };
     loop();
     return () => caf(id);
