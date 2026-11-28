@@ -121,7 +121,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
   - Vitest with fake timers and a deferred `update_settings` mock: edit A → timer fires → edit B before A resolves → resolve A → `settings.globalOffsetMs` stays B.
   - The existing "sends only that field" test still passes.
 
-### B-6 · Failed autostart or floating-window toggles stay saved as "on"
+### B-6 · Done · Failed autostart or floating-window toggles stay saved as "on" — **Sprint 2**
 - **Type:** Bug · **Priority:** P2 · **Effort:** S
 - **Rationale:** `update_settings` (`src-tauri/src/commands.rs:81-122`) saves the patch first, then applies side effects. A failed hotkey is rolled back (`:99-105`), but a failed `autolaunch().enable()` (`:107-111`) or `floating_window()` (`:112-114`) only returns `Err`. The panel then reloads settings (`App.svelte:47`), which still say `startWithWindows: true` / `floatingWindow: true`. So the switch shows "on" although nothing happened, and the window is retried on every later toggle.
 - **Acceptance criteria:**

@@ -63,6 +63,23 @@ pub fn project_settings(s: &Settings, snap: &mut Snapshot) {
     snap.track_offset_ms = snap.track_key.as_ref().and_then(|k| s.track_offsets_ms.get(k)).copied().unwrap_or(0);
 }
 
+/// Roll back only the failed field, preserving other settings in a multi-field patch.
+fn apply_toggle(
+    store: &crate::settings::SettingsStore,
+    old: bool,
+    new: bool,
+    field: fn(&mut Settings) -> &mut bool,
+    effect: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if old != new {
+        if let Err(e) = effect() {
+            store.update(|s| *field(s) = old).map_err(err)?;
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 type Ctx<'a> = State<'a, Arc<AppCtx>>;
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -104,14 +121,13 @@ pub async fn update_settings(app: AppHandle, ctx: Ctx<'_>, patch: serde_json::Va
             ctx.settings.update(|s| s.hotkey = old.hotkey.clone()).map_err(err)?;
             return Err(format!("Hotkey not available: {e}"));
         }
-    if new.start_with_windows != old.start_with_windows {
+    apply_toggle(&ctx.settings, old.start_with_windows, new.start_with_windows, |s| &mut s.start_with_windows, || {
         let al = app.autolaunch();
-        let r = if new.start_with_windows { al.enable() } else { al.disable() };
-        r.map_err(err)?;
-    }
-    if new.floating_window != old.floating_window {
-        shell::floating_window(&app, new.floating_window, new.port).map_err(err)?;
-    }
+        if new.start_with_windows { al.enable() } else { al.disable() }.map_err(err)
+    })?;
+    apply_toggle(&ctx.settings, old.floating_window, new.floating_window, |s| &mut s.floating_window, || {
+        shell::floating_window(&app, new.floating_window, new.port).map_err(err)
+    })?;
     if new.port != old.port {
         ctx.restart_server(&app).await;
         if new.floating_window {
@@ -250,8 +266,11 @@ pub async fn list_system_fonts() -> Vec<String> {
 
 #[tauri::command]
 pub fn set_floating_window(app: AppHandle, ctx: Ctx<'_>, on: bool) -> Result<(), String> {
+    let old = ctx.settings.get();
     let s = ctx.settings.update(|s| s.floating_window = on).map_err(err)?;
-    shell::floating_window(&app, on, s.port).map_err(err)
+    apply_toggle(&ctx.settings, old.floating_window, on, |s| &mut s.floating_window, || {
+        shell::floating_window(&app, on, s.port).map_err(err)
+    })
 }
 
 /// Used by the panel to show the window when launched minimized.
@@ -266,6 +285,23 @@ pub fn show_main(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn failed_toggles_restore_persisted_value() {
+        for field in [
+            (|s: &mut Settings| &mut s.start_with_windows) as fn(&mut Settings) -> &mut bool,
+            |s: &mut Settings| &mut s.floating_window,
+        ] {
+            for old in [false, true] {
+                let d = tempfile::tempdir().unwrap();
+                let path = d.path().join("settings.json");
+                let store = crate::settings::SettingsStore::load(path.clone());
+                store.update(|s| { *field(s) = !old; s.global_offset_ms = 300; }).unwrap();
+                assert_eq!(apply_toggle(&store, old, !old, field, || Err("failed".into())), Err("failed".into()));
+                let mut loaded = crate::settings::SettingsStore::load(path).get();
+                assert_eq!(*field(&mut loaded), old);
+                assert_eq!(loaded.global_offset_ms, 300);
+            }
+        }
+    }
     #[test] fn nudge_accumulates_and_clamps() {
         let mut m = HashMap::new();
         assert_eq!(apply_nudge(&mut m, "k", 100), 100);
