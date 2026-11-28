@@ -1,0 +1,20 @@
+import { expect, test } from "vitest";
+import { overlayEndpoints } from "./endpoints";
+
+test.each([
+  ["http://127.0.0.1:7878/overlay", "127.0.0.1:7878"],
+  ["http://localhost:9000/overlay", "localhost:9000"],
+  ["http://localtest.me/overlay", "localtest.me"],
+  ["http://localtest.me:7878/overlay", "localtest.me:7878"],
+  ["tauri://localhost/overlay.html?float=1&port=9000", "127.0.0.1:9000"],
+  ["tauri://localhost/overlay.html", "127.0.0.1:7878"],
+])("derives endpoints from %s", (url, host) => {
+  expect(overlayEndpoints(new URL(url))).toEqual({ wsUrl: `ws://${host}/ws`, artBase: `http://${host}` });
+});
+
+test("HTTP sources ignore the app port query", () => {
+  expect(overlayEndpoints(new URL("http://localhost:9000/overlay?port=7878")).wsUrl).toBe("ws://localhost:9000/ws");
+});
+test("HTTPS uses secure endpoints", () => {
+  expect(overlayEndpoints(new URL("https://example.com/overlay"))).toEqual({ wsUrl: "wss://example.com/ws", artBase: "https://example.com" });
+});

@@ -1,0 +1,8 @@
+/** Browser sources use the server that served the page; app origins use the configured port. */
+export function overlayEndpoints(location: Pick<Location, "protocol" | "host" | "search">): { wsUrl: string; artBase: string } {
+  const served = location.protocol === "http:" || location.protocol === "https:";
+  const port = new URLSearchParams(location.search).get("port") ?? "7878";
+  const host = served ? location.host : `127.0.0.1:${port}`;
+  const secure = served && location.protocol === "https:";
+  return { wsUrl: `${secure ? "wss" : "ws"}://${host}/ws`, artBase: `${secure ? "https" : "http"}://${host}` };
+}
