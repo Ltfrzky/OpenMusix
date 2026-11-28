@@ -198,13 +198,22 @@ pub fn start_on(listener: tokio::net::TcpListener, hub: Arc<Hub>, oauth: Arc<dyn
     Shutdown(tx)
 }
 
+fn bind_error(port: u16, error: std::io::Error) -> ServerStatus {
+    match error.kind() {
+        std::io::ErrorKind::AddrInUse => ServerStatus::PortInUse { port },
+        std::io::ErrorKind::PermissionDenied => ServerStatus::Failed {
+            port,
+            message: format!("Port {port} needs elevated rights or is reserved by the OS."),
+        },
+        _ => ServerStatus::Failed { port, message: error.to_string() },
+    }
+}
+
 /// Bind 127.0.0.1:`port`. The port is fixed: a busy port is reported, never switched.
 pub async fn start_server(port: u16, hub: Arc<Hub>, oauth: Arc<dyn OAuthCallback>) -> (ServerStatus, Option<Shutdown>) {
     match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
         Ok(l) => (ServerStatus::Running { port }, Some(start_on(l, hub, oauth))),
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => (ServerStatus::PortInUse { port }, None),
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => (ServerStatus::PortInUse { port }, None),
-        Err(e) => (ServerStatus::Failed { port, message: e.to_string() }, None),
+        Err(e) => (bind_error(port, e), None),
     }
 }
 
@@ -216,6 +225,16 @@ mod tests {
     use futures_util::StreamExt;
     use std::sync::Arc;
     use tokio_tungstenite::tungstenite::Message as TMsg;
+
+    #[test]
+    fn bind_errors_distinguish_permissions_from_busy_ports() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(bind_error(80, Error::from(ErrorKind::PermissionDenied)), ServerStatus::Failed {
+            port: 80, message: "Port 80 needs elevated rights or is reserved by the OS.".into(),
+        });
+        assert_eq!(bind_error(80, Error::from(ErrorKind::AddrInUse)), ServerStatus::PortInUse { port: 80 });
+        assert!(matches!(bind_error(80, Error::from(ErrorKind::Other)), ServerStatus::Failed { .. }));
+    }
 
     async fn boot() -> (Arc<Hub>, u16, Shutdown) {
         let hub = Arc::new(Hub::new(Snapshot::default()));

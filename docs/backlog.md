@@ -33,7 +33,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
 
 ## P0
 
-### B-1 · Port 80 (the documented TikTok fallback) cannot be set — **Sprint 1**
+### B-1 · Done · Port 80 (the documented TikTok fallback) cannot be set — **Sprint 1**
 - **Type:** Bug · **Priority:** P0 · **Effort:** S
 - **Rationale:** The README (TikTok section) and the panel (`src/panel/ObsUrl.svelte:51`, "set the port to 80 in Settings") tell TikTok LIVE Studio users to switch to port 80. But `src/panel/SettingsView.svelte:33-34` rejects any port below 1024 ("Choose a port between 1024 and 65535."), and the input has `min="1024"` (`:85`). So the documented fix can't be done. In addition, when binding fails with `PermissionDenied` (port 80 without root on Linux, or a Windows/Hyper-V excluded port range), `src-tauri/src/server.rs:206` reports it as `PortInUse`, and `PortBanner.svelte` then says "in use by another program", which is wrong.
 - **Acceptance criteria:**

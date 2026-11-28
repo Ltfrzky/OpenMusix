@@ -30,8 +30,8 @@
 
   async function applyPort() {
     const p = Math.round(portDraft);
-    if (!(p >= 1024 && p <= 65535)) {
-      portNote = "Choose a port between 1024 and 65535.";
+    if (!((p === 80 || p >= 1024) && p <= 65535)) {
+      portNote = "Choose port 80, or a port between 1024 and 65535.";
       return;
     }
     if (p === settings.port) return;
@@ -82,7 +82,7 @@
     <div class="field">
       <label for="port">Local port</label>
       <div class="inline">
-        <input id="port" type="number" min="1024" max="65535" bind:value={portDraft} bind:this={portInput} onkeydown={(e) => e.key === "Enter" && applyPort()} />
+        <input id="port" type="number" min="1" max="65535" bind:value={portDraft} bind:this={portInput} onkeydown={(e) => e.key === "Enter" && applyPort()} />
         <button class="btn" onclick={applyPort} disabled={portDraft === settings.port}>Apply</button>
       </div>
       <p class="hint">{portNote ?? "OBS and the Spotify redirect use this port. Default 7878."}</p>
