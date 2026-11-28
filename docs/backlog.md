@@ -68,7 +68,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
   - Changing `fontSizePx`, or setting `roman` on the same lyrics without changing `index`, updates the `translateY` so the active line's centre is within 1 px of the stage centre. Test this with a stubbed `ResizeObserver` and faked `offsetTop`.
   - No regression in the existing `Overlay.test.ts` cases.
 
-### B-4 · Local `.lrc` overrides can't match titles/artists with filename-illegal characters — **Sprint 1**
+### B-4 · Done · Local `.lrc` overrides can't match titles/artists with filename-illegal characters — **Sprint 1**
 - **Type:** Bug · **Priority:** P1 · **Effort:** S
 - **Rationale:** `src-tauri/src/lyrics/local.rs:9-18` compares `match_key(clean_artist(a))` and `match_key(clean_title(ti, a))` from the file stem with the track's metadata, character for character. Windows filenames can't contain `\ / : * ? " < > |`, so the matching file can never be created for, e.g., artist `AC/DC`, title `Who Are You?`, `Re: Stacks`, or `"Heroes"`. The README's "Your own lyrics" feature silently does nothing for these songs.
 - **Acceptance criteria:**
