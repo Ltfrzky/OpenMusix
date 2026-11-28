@@ -88,7 +88,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
   - Dropping `Artist - Title.lrc` for the current song and pressing Reload shows the local lyrics without skipping the track.
   - Cargo test: reload after `Error` publishes `Ready` once the mock LRCLIB recovers. A stale reload result is discarded if the track changed meanwhile.
 
-### I-1 · Fade the overlay out when it loses its connection to the app — **Sprint 1**
+### I-1 · Done · Fade the overlay out when it loses its connection to the app — **Sprint 1**
 - **Type:** Improvement · **Priority:** P1 · **Effort:** S
 - **Rationale:** `src/overlay/OverlayApp.svelte:10` calls `connectSnapshots` without the `onStatus` callback (`src/lib/ws.ts:4,15,26`), and the snapshot is never cleared. If OpenMusix crashes, quits, or changes port mid-stream, OBS keeps the last snapshot. `PlaybackClock` keeps counting forward from the last sample (`timing.ts:20-23`), so lyrics keep scrolling with no song behind them, then freeze on the last line.
 - **Acceptance criteria:**

@@ -7,7 +7,30 @@
   let { wsUrl, artBase, pinnedMode, float }: { wsUrl: string; artBase: string; pinnedMode?: Mode; float: boolean } = $props();
   let snapshot: Snapshot | null = $state(null);
 
-  onMount(() => connectSnapshots(wsUrl, (s) => (snapshot = s)));
+  let disconnected = $state(false);
+
+  onMount(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const dispose = connectSnapshots(wsUrl, (s) => {
+      if (!active) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      disconnected = false;
+      snapshot = s;
+    }, (connected) => {
+      if (!active || connected || disconnected || timer !== null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        disconnected = true;
+      }, 3000);
+    });
+    return () => {
+      active = false;
+      dispose();
+      if (timer !== null) clearTimeout(timer);
+    };
+  });
 
   // Tauri's drag-region attribute only fires when the clicked element itself carries it, and the
   // lyrics cover the whole stage, so start the drag by hand from anywhere in the floating window.
@@ -20,7 +43,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="stage" class:float onmousedown={drag}>
-  <Overlay {snapshot} {pinnedMode} {artBase} fit={float} />
+  <Overlay {snapshot} {pinnedMode} {artBase} {disconnected} fit={float} />
 </div>
 
 <style>

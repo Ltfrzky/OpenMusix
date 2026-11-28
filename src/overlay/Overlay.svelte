@@ -12,7 +12,8 @@
     preview = false,
     artBase = "",
     fit = false,
-  }: { snapshot: Snapshot | null; pinnedMode?: Mode; preview?: boolean; artBase?: string; fit?: boolean } = $props();
+    disconnected = false,
+  }: { snapshot: Snapshot | null; pinnedMode?: Mode; preview?: boolean; artBase?: string; fit?: boolean; disconnected?: boolean } = $props();
 
   const clock = new PlaybackClock();
   let index = $state(-1);
@@ -65,7 +66,7 @@
 {#if snapshot && style && !(np === null && snapshot.hideWhenIdle)}
   <div
     class="om-root"
-    class:idle={np === null}
+    class:idle={disconnected || np === null}
     class:paused={np !== null && !np.isPlaying}
     class:preview
     style={cssText(styleVars(style, { fit }))}
