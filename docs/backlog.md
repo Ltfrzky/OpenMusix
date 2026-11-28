@@ -112,7 +112,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
 
 ## P2
 
-### B-5 · Panel sliders and colour pickers jump back while dragging
+### B-5 · Done · Panel sliders and colour pickers jump back while dragging — **Sprint 2**
 - **Type:** Bug · **Priority:** P2 · **Effort:** S
 - **Rationale:** `saveSoon` (`src/panel/App.svelte:51-61`) debounces edits by 150 ms, then calls `save(p)`, and `save` overwrites local state with the backend's response (`:44`). If the user keeps dragging after the debounce fires, the reply for the older value arrives after the local state has moved on. `settings` snaps back to the old value, so the controlled `<input type=range>` thumb (`OffsetControls.svelte:31`, `StyleEditor.svelte:68-74`) jumps under the cursor until the next debounce. The overlay and preview flicker between values too.
   - Repro: drag "All songs" slowly with short pauses.

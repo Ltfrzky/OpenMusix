@@ -29,7 +29,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => 0) }));
 import App from "./App.svelte";
 
 beforeEach(() => { order.length = 0; updateSettings.mockClear(); });
-afterEach(() => cleanup());
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 
 test("snapshot is fetched only after the event listener is registered", async () => {
@@ -51,4 +51,25 @@ test("moving a control sends only that field, never a stale full settings object
   await tick(250);
   expect(updateSettings).toHaveBeenCalledTimes(1);
   expect(updateSettings).toHaveBeenCalledWith({ globalOffsetMs: 500 });
+});
+
+
+test.each([false, true])("an older save reply preserves a newer edit (already sent: %s)", async (sent) => {
+  vi.useFakeTimers();
+  let resolve!: (value: typeof settings) => void;
+  updateSettings.mockImplementationOnce(() => new Promise((r) => { resolve = r; }));
+  const { container } = render(App);
+  releaseListen();
+  await vi.advanceTimersByTimeAsync(10);
+  const slider = container.querySelector("#global") as HTMLInputElement;
+  await fireEvent.input(slider, { target: { value: "500" } });
+  await vi.advanceTimersByTimeAsync(150);
+  await fireEvent.input(slider, { target: { value: "900" } });
+  if (sent) await vi.advanceTimersByTimeAsync(150);
+  resolve({ ...settings, globalOffsetMs: 500 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(slider.value).toBe("900");
+  expect(container.querySelector("output")?.textContent).toBe("+900 ms");
+  await vi.advanceTimersByTimeAsync(150);
+  expect(updateSettings).toHaveBeenLastCalledWith({ globalOffsetMs: 900 });
 });

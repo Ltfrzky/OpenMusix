@@ -37,20 +37,35 @@
   // Style and slider edits are debounced so dragging stays smooth.
   let pending: Partial<Settings> = {};
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let revision = 0;
+  const edited: Partial<Record<keyof Settings, number>> = {};
+  function edit(patch: Partial<Settings>) {
+    if (!settings) return;
+    settings = { ...settings, ...patch };
+    for (const key of Object.keys(patch) as (keyof Settings)[]) edited[key] = ++revision;
+  }
+  function accept(saved: Settings, sent: number) {
+    const local: Partial<Settings> = {};
+    for (const key of Object.keys(edited) as (keyof Settings)[]) {
+      if (edited[key]! > sent || key in pending) Object.assign(local, { [key]: settings![key] });
+    }
+    settings = { ...saved, ...local };
+  }
   async function save(patch: Partial<Settings>): Promise<string | null> {
     if (!settings) return null;
-    settings = { ...settings, ...patch };
+    edit(patch);
+    const sent = revision;
     try {
-      settings = await api.updateSettings(patch);
+      accept(await api.updateSettings(patch), sent);
       return null;
     } catch (e) {
-      settings = await api.getSettings();
+      accept(await api.getSettings(), sent);
       return String(e);
     }
   }
   function saveSoon(patch: Partial<Settings>) {
     if (!settings) return;
-    settings = { ...settings, ...patch };
+    edit(patch);
     pending = { ...pending, ...patch };
     clearTimeout(timer);
     timer = setTimeout(() => {
