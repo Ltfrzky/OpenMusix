@@ -101,7 +101,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
     - Dispose stops reconnecting.
   - A component test shows the overlay hidden 3 s after a simulated disconnect.
 
-### F-2 · "Hide lyrics for this song" (wrong-lyrics kill switch)
+### F-2 · Done · "Hide lyrics for this song" (wrong-lyrics kill switch) — **Sprint 2**
 - **Type:** Feature · **Priority:** P1 · **Effort:** M
 - **Rationale:** The guard (`lyrics/matching.rs:34-52`) is strict, but `/api/get` results are accepted on duration alone (`from_search = false`, `:43-46`). Covers, karaoke uploads, and community records with wrong text can still get through. A streamer who sees wrong (or explicit) lyrics on air has no quick fix today: the per-song nudge only shifts timing.
 - **Acceptance criteria:**

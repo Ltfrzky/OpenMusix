@@ -101,6 +101,12 @@
       actionError = String(e);
     }
   }
+  function hideLyrics(hidden: boolean) {
+    if (!settings || !snapshot?.trackKey) return Promise.resolve(null);
+    const key = snapshot.trackKey;
+    const others = settings.hiddenTracks.filter((k) => k !== key);
+    return save({ hiddenTracks: hidden ? [...others, key] : others });
+  }
   function setStyle(mode: Mode, s: Style) {
     if (!settings) return;
     saveSoon({ styles: { ...settings.styles, [mode]: s } });
@@ -137,7 +143,7 @@
       <div class="live">
         <div class="stage">
           <div class="cue">
-            <NowPlayingCard {snapshot} {artBase} />
+            <NowPlayingCard {snapshot} {artBase} onHide={hideLyrics} />
             <div class="cue-actions">
               <ModeToggle {mode} hotkey={settings.hotkey} onChange={setMode} />
               <button

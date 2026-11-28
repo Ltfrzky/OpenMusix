@@ -55,6 +55,7 @@ pub fn project_settings(s: &Settings, snap: &mut Snapshot) {
     snap.global_offset_ms = s.global_offset_ms;
     snap.show_plain_lyrics = s.show_plain_lyrics;
     snap.hide_when_idle = s.hide_when_idle;
+    snap.lyrics_hidden = snap.track_key.as_ref().is_some_and(|key| s.hidden_tracks.contains(key));
     snap.romanize = s.romanize;
     if !s.romanize.enabled {
         snap.roman = None;
@@ -301,6 +302,27 @@ mod tests {
                 assert_eq!(loaded.global_offset_ms, 300);
             }
         }
+    }
+    #[test] fn hidden_tracks_persist_and_project_without_changing_lyrics() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.json");
+        let store = crate::settings::SettingsStore::load(path.clone());
+        store.update(|s| *s = apply_patch(s, serde_json::json!({ "hiddenTracks": ["a|b", "a|b", ""] })).unwrap()).unwrap();
+        let settings = crate::settings::SettingsStore::load(path).get();
+        assert_eq!(serde_json::to_value(&settings).unwrap()["hiddenTracks"], serde_json::json!(["a|b"]));
+        let mut snap = Snapshot { track_key: Some("a|b".into()), lyrics: crate::lyrics::LyricsStatus::Ready(crate::model::LyricsResult::PlainOnly("words".into())), ..Default::default() };
+        let lyrics = snap.lyrics.clone();
+        project_settings(&settings, &mut snap);
+        assert_eq!(serde_json::to_value(&snap).unwrap()["lyricsHidden"], true);
+        assert_eq!(snap.lyrics, lyrics);
+        for key in [Some("other|song".into()), None, Some("a|b".into())] {
+            snap.track_key = key;
+            project_settings(&settings, &mut snap);
+            assert_eq!(serde_json::to_value(&snap).unwrap()["lyricsHidden"], snap.track_key.as_deref() == Some("a|b"));
+        }
+        project_settings(&Settings::default(), &mut snap);
+        assert_eq!(serde_json::to_value(&snap).unwrap()["lyricsHidden"], false);
+        assert_eq!(snap.lyrics, lyrics);
     }
     #[test] fn nudge_accumulates_and_clamps() {
         let mut m = HashMap::new();

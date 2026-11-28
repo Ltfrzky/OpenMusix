@@ -68,6 +68,7 @@ export interface Snapshot {
   styles: Styles;
   globalOffsetMs: number;
   trackOffsetMs: number;
+  lyricsHidden: boolean;
   showPlainLyrics: boolean;
   hideWhenIdle: boolean;
   romanize: Romanize;
@@ -82,6 +83,7 @@ export interface Settings {
   mode: Mode;
   globalOffsetMs: number;
   trackOffsetsMs: Record<string, number>;
+  hiddenTracks: string[];
   styles: Styles;
   showPlainLyrics: boolean;
   hideWhenIdle: boolean;

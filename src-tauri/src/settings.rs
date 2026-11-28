@@ -158,6 +158,7 @@ pub struct Settings {
     pub mode: Mode,
     pub global_offset_ms: i32,
     pub track_offsets_ms: HashMap<String, i32>,
+    pub hidden_tracks: Vec<String>,
     pub styles: Styles,
     pub show_plain_lyrics: bool,
     pub hide_when_idle: bool,
@@ -176,6 +177,7 @@ impl Default for Settings {
             mode: Mode::Focus,
             global_offset_ms: 0,
             track_offsets_ms: HashMap::new(),
+            hidden_tracks: Vec::new(),
             styles: Styles::default(),
             show_plain_lyrics: false,
             hide_when_idle: false,
@@ -194,6 +196,9 @@ impl Settings {
         for v in self.track_offsets_ms.values_mut() {
             *v = (*v).clamp(-OFFSET_LIMIT_MS, OFFSET_LIMIT_MS);
         }
+        self.hidden_tracks.retain(|key| !key.is_empty());
+        self.hidden_tracks.sort();
+        self.hidden_tracks.dedup();
         self.styles.focus.clamp();
         self.styles.widget.clamp();
         if self.port == 0 {
@@ -262,6 +267,7 @@ mod tests {
         let s = SettingsStore::load(p).get();
         assert_eq!(s.port, 9000);
         assert_eq!(s.hotkey, "Ctrl+Alt+L");
+        assert!(s.hidden_tracks.is_empty());
         assert_eq!(s.styles.focus.line_count, 7);
         assert_eq!(s.styles.widget.font_size_px, 30);
         assert_eq!(s.styles.widget.preset, "glass");

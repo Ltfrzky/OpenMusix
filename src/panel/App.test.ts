@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/svelte";
+import type { Snapshot } from "../lib/types";
 import { PRESETS } from "../lib/presets";
 
 const order: string[] = [];
 let releaseListen: () => void = () => {};
+let receiveSnapshot: (s: Snapshot) => void;
 const settings = {
-  port: 7878, hotkey: "Ctrl+Alt+L", mode: "widget", globalOffsetMs: 0, trackOffsetsMs: { "a|b": 300 },
+  port: 7878, hotkey: "Ctrl+Alt+L", mode: "widget", globalOffsetMs: 0, trackOffsetsMs: { "a|b": 300 }, hiddenTracks: ["other|song"],
   styles: { focus: PRESETS.spotlight, widget: PRESETS.glass }, showPlainLyrics: false, hideWhenIdle: false,
   startWithWindows: false, minimizeToTray: true, floatingWindow: false, spotifyClientId: null,
   romanize: { enabled: false, display: "below" },
@@ -21,7 +23,7 @@ vi.mock("./api", () => ({
     updateSettings: (p: object) => updateSettings(p),
     setMode: vi.fn(async () => {}),
   },
-  onSnapshot: vi.fn(() => new Promise<() => void>((r) => { releaseListen = () => { order.push("listening"); r(() => {}); }; })),
+  onSnapshot: vi.fn((cb: (s: Snapshot) => void) => { receiveSnapshot = cb; return new Promise<() => void>((r) => { releaseListen = () => { order.push("listening"); r(() => {}); }; }); }),
   onServerStatus: vi.fn(async () => () => {}),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => 0) }));
@@ -84,4 +86,25 @@ test("failed mode changes show an error and preserve the previous mode", async (
   await fireEvent.click(getByRole("radio", { name: /Focus/ }));
   expect(getByRole("alert").textContent).toBe("Mode unavailable");
   expect(getByRole("radio", { name: /Widget/ }).getAttribute("aria-checked")).toBe("true");
+});
+
+
+test("hide toggle saves only hidden track keys and can restore the song", async () => {
+  const { getByRole } = render(App);
+  releaseListen();
+  await tick();
+  const snapshot: Snapshot = {
+    nowPlaying: { track: { title: "Song", artist: "Artist", album: null, durationMs: 200000, artUrl: null }, positionMs: 0, sampledAt: Date.now(), isPlaying: true, source: "system" },
+    lyrics: { status: "ready", result: { kind: "notFound" } }, trackKey: "artist|song", mode: "focus",
+    styles: settings.styles, globalOffsetMs: 0, trackOffsetMs: 0, lyricsHidden: false,
+    showPlainLyrics: false, hideWhenIdle: false, romanize: { enabled: false, display: "below" }, roman: null, romanMissing: [],
+  };
+  receiveSnapshot(snapshot);
+  await tick();
+  await fireEvent.click(getByRole("checkbox", { name: "Hide lyrics for this song" }));
+  expect(updateSettings).toHaveBeenLastCalledWith({ hiddenTracks: ["other|song", "artist|song"] });
+  receiveSnapshot({ ...snapshot, lyricsHidden: true });
+  await tick();
+  await fireEvent.click(getByRole("checkbox", { name: "Hide lyrics for this song" }));
+  expect(updateSettings).toHaveBeenLastCalledWith({ hiddenTracks: ["other|song"] });
 });

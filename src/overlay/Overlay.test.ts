@@ -10,7 +10,7 @@ function snap(lyrics: LyricsStatus, over: Partial<Snapshot> = {}): Snapshot {
   return {
     nowPlaying: { track: { title: "Song", artist: "Artist", album: null, durationMs: 200000, artUrl: null }, positionMs: 0, sampledAt: Date.now(), isPlaying: true, source: "system" },
     lyrics, trackKey: "artist|song", mode: "focus", styles: { focus: PRESETS.spotlight, widget: PRESETS.glass },
-    globalOffsetMs: 0, trackOffsetMs: 0, showPlainLyrics: false, hideWhenIdle: false,
+    globalOffsetMs: 0, trackOffsetMs: 0, lyricsHidden: false, showPlainLyrics: false, hideWhenIdle: false,
     romanize: { enabled: false, display: "below" }, roman: null, romanMissing: [], ...over,
   };
 }
@@ -151,4 +151,26 @@ test("playing lyrics advance on time, stop on pause, and restart on resume", asy
   await rerender({ snapshot: { ...paused, nowPlaying: { ...paused.nowPlaying, isPlaying: true, sampledAt: Date.now() } } });
   await vi.advanceTimersByTimeAsync(16);
   expect(raf.mock.calls.length).toBeGreaterThan(calls);
+});
+
+
+test.each(["focus", "widget"] as const)("%s hides synced lyrics and restores them from the same snapshot", async (mode) => {
+  const snapshot = snap(synced, { lyricsHidden: true, mode });
+  const { container, getByText, rerender } = render(Overlay, { snapshot });
+  expect(container.querySelector(".om-line")).toBeNull();
+  expect(getByText("Song")).toBeTruthy();
+  expect(getByText("Artist")).toBeTruthy();
+  await rerender({ snapshot: { ...snapshot, lyricsHidden: false } });
+  expect(getByText("First line")).toBeTruthy();
+});
+
+test.each(["focus", "widget"] as const)("%s hides plain lyrics and romanization too", (mode) => {
+  const snapshot = snap({ status: "ready", result: { kind: "plainOnly", value: "wrong words" } }, {
+    lyricsHidden: true, mode, showPlainLyrics: true, romanize: { enabled: true, display: "replace" }, roman: ["roman words"],
+  });
+  const { queryByText, container } = render(Overlay, { snapshot });
+  expect(queryByText("wrong words")).toBeNull();
+  expect(queryByText("roman words")).toBeNull();
+  expect(queryByText("No synced lyrics")).toBeNull();
+  expect(container.querySelector(".om-line")).toBeNull();
 });

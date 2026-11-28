@@ -42,7 +42,7 @@
     const timer = setTimeout(() => (pausedLong = true), 5000);
     return () => clearTimeout(timer);
   });
-  const result = $derived(snapshot?.lyrics.status === "ready" ? snapshot.lyrics.result : null);
+  const result = $derived(!snapshot?.lyricsHidden && snapshot?.lyrics.status === "ready" ? snapshot.lyrics.result : null);
   const lines: LyricLine[] = $derived(result?.kind === "synced" ? result.value : []);
 
   /** One short status line under the song info, or null when lyrics are on screen. */

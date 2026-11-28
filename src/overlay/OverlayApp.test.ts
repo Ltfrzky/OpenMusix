@@ -19,7 +19,7 @@ const snapshot: Snapshot = {
   nowPlaying: { track: { title: "Song", artist: "Artist", album: null, artUrl: null, durationMs: 200000 },
     positionMs: 0, sampledAt: 0, isPlaying: true, source: "system" },
   trackKey: "artist|song", lyrics: { status: "ready", result: { kind: "instrumental" } }, mode: "focus",
-  styles: { focus: PRESETS.spotlight, widget: PRESETS.glass }, globalOffsetMs: 0, trackOffsetMs: 0,
+  styles: { focus: PRESETS.spotlight, widget: PRESETS.glass }, globalOffsetMs: 0, trackOffsetMs: 0, lyricsHidden: false,
   showPlainLyrics: false, hideWhenIdle: false, romanize: { enabled: false, display: "below" },
   roman: null, romanMissing: [],
 };

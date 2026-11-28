@@ -13,7 +13,7 @@ const snapshot: Snapshot = {
   nowPlaying: { track: { title: "Song", artist: "Artist", album: null, artUrl: null, durationMs: 200000 },
     positionMs: 0, sampledAt: 0, isPlaying: true, source: "system" },
   trackKey: "artist|song", lyrics: { status: "error" }, mode: "focus",
-  styles: { focus: PRESETS.spotlight, widget: PRESETS.glass }, globalOffsetMs: 0, trackOffsetMs: 0,
+  styles: { focus: PRESETS.spotlight, widget: PRESETS.glass }, globalOffsetMs: 0, trackOffsetMs: 0, lyricsHidden: false,
   showPlainLyrics: false, hideWhenIdle: false, romanize: { enabled: false, display: "below" },
   roman: null, romanMissing: [],
 };
@@ -36,4 +36,26 @@ test("reload errors are shown", async () => {
   const { getByRole, getByText } = render(NowPlayingCard, { snapshot, artBase: "" });
   await fireEvent.click(getByRole("button", { name: "Reload" }));
   expect(getByText("Reload unavailable")).toBeTruthy();
+});
+
+
+test("hide toggle reports the desired state and follows the snapshot", async () => {
+  const onHide = vi.fn(async () => null);
+  const { getByRole, rerender } = render(NowPlayingCard, { snapshot, artBase: "", onHide });
+  await fireEvent.click(getByRole("checkbox", { name: "Hide lyrics for this song" }));
+  expect(onHide).toHaveBeenLastCalledWith(true);
+  await rerender({ snapshot: { ...snapshot, lyricsHidden: true }, artBase: "", onHide });
+  expect((getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+  await fireEvent.click(getByRole("checkbox"));
+  expect(onHide).toHaveBeenLastCalledWith(false);
+});
+
+test("hide errors are shown and idle has no toggle", async () => {
+  const onHide = vi.fn(async () => "Could not save");
+  const { getByRole, queryByRole, rerender } = render(NowPlayingCard, { snapshot, artBase: "", onHide });
+  await fireEvent.click(getByRole("checkbox"));
+  expect(getByRole("alert").textContent).toBe("Could not save");
+  expect((getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+  await rerender({ snapshot: { ...snapshot, nowPlaying: null }, artBase: "", onHide });
+  expect(queryByRole("checkbox")).toBeNull();
 });
