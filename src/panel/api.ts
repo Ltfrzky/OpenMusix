@@ -11,6 +11,7 @@ export const api = {
   resetTrackOffset: () => invoke<void>("reset_track_offset"),
   serverStatus: () => invoke<ServerStatus>("get_server_status"),
   restartServer: () => invoke<ServerStatus>("restart_server"),
+  reloadLyrics: () => invoke<void>("reload_lyrics"),
   clearCache: () => invoke<void>("clear_lyrics_cache"),
   openLyricsFolder: () => invoke<void>("open_lyrics_folder"),
   systemFonts: () => invoke<string[]>("list_system_fonts"),

@@ -76,7 +76,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
   - Cargo tests: `ACDC - Thunderstruck.lrc` (and `AC_DC - …`) matches track `AC/DC` / `Thunderstruck`. `The Who - Who Are You.lrc` matches `Who Are You?`. Existing local tests still pass.
   - The README's "Your own lyrics" section says how to name files for such songs (one sentence).
 
-### F-1 · "Reload lyrics" for the current song — **Sprint 1**
+### F-1 · Done · "Reload lyrics" for the current song — **Sprint 1**
 - **Type:** Feature · **Priority:** P1 · **Effort:** S
 - **Rationale:** Lyrics resolve once per track: `needs_resolve` (`src-tauri/src/app.rs:90-104`) returns false for the same key and duration. Three cases leave the user stuck until the song changes:
   - A `.lrc` dropped into the lyrics folder (README: "They win over downloaded lyrics") doesn't apply to the song that's playing.

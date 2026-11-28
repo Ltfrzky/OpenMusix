@@ -39,6 +39,10 @@ impl LyricsService {
         self.cache.clear()
     }
 
+    pub fn invalidate(&self, key: &str) -> std::io::Result<()> {
+        self.cache.remove(key)
+    }
+
     /// Local override, then cache, then LRCLIB. Only successful lookups are cached.
     pub async fn resolve(&self, t: &Track) -> Result<LyricsResult, LyricsError> {
         if let Some(r) = local::find_local(&self.local_dir, t) {

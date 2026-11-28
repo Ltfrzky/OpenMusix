@@ -20,6 +20,20 @@
     }
   }
 
+  let reloadError: string | null = $state(null);
+  let reloading = $state(false);
+  async function reload() {
+    reloading = true;
+    reloadError = null;
+    try {
+      await api.reloadLyrics();
+    } catch (e) {
+      reloadError = String(e);
+    } finally {
+      reloading = false;
+    }
+  }
+
   const np = $derived(snapshot?.nowPlaying ?? null);
   const art = $derived(np?.track.artUrl ? (np.track.artUrl.startsWith("/") ? artBase + np.track.artUrl : np.track.artUrl) : null);
 
@@ -55,9 +69,11 @@
       {/if}
       {#if lyricsChip}
         <span class="chip {lyricsChip.tone}">{lyricsChip.label}</span>
+        <button class="btn" disabled={reloading || snapshot?.lyrics.status === "loading"} onclick={reload}>Reload</button>
       {/if}
     </div>
     {#if np}
+      {#if reloadError}<p class="roman-hint err">{reloadError}</p>{/if}
       <h1 class="title">{np.track.title}</h1>
       <p class="artist">{np.track.artist}{np.track.album ? ` · ${np.track.album}` : ""}</p>
       {#each missing as id (id)}

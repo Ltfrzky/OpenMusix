@@ -143,6 +143,7 @@ pub fn run() {
             commands::get_server_status,
             commands::restart_server,
             commands::clear_lyrics_cache,
+            commands::reload_lyrics,
             commands::open_lyrics_folder,
             commands::list_system_fonts,
             commands::set_floating_window,

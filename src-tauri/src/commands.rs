@@ -213,6 +213,12 @@ pub async fn restart_server(app: AppHandle, ctx: Ctx<'_>) -> Result<ServerStatus
 }
 
 #[tauri::command]
+pub async fn reload_lyrics(ctx: Ctx<'_>) -> Result<(), String> {
+    let track_key = ctx.hub.current().track_key.ok_or("Nothing is playing.")?;
+    ctx.playback_tx.send(crate::playback::PlaybackEvent::ReloadLyrics { track_key }).await.map_err(err)
+}
+
+#[tauri::command]
 pub fn clear_lyrics_cache(ctx: Ctx<'_>) -> Result<(), String> {
     ctx.lyrics.clear_cache().map_err(err)
 }
