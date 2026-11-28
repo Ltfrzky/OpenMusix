@@ -175,7 +175,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
   - Cargo tests: `[00:12.3456]a` → 12345 ms. `<mm:ss.xx>` inline tags are removed from the text. `[OFFSET:+500]` is honoured. `clean_title("Song（TV Size）", "A") == "Song"`.
   - All existing `lrc` and `normalize` tests still pass.
 
-### I-6 · Surface errors from fire-and-forget panel actions
+### I-6 · Done · Surface errors from fire-and-forget panel actions — **Sprint 2**
 - **Type:** Improvement · **Priority:** P2 · **Effort:** S
 - **Rationale:** Several panel actions ignore failures, which leaves unhandled rejections and gives the user no feedback:
   - `OffsetControls.svelte:12,44` nudge/reset (`invoke` with no catch).

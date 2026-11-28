@@ -27,6 +27,7 @@ vi.mock("./api", () => ({
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => 0) }));
 (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
 import App from "./App.svelte";
+import { api } from "./api";
 
 beforeEach(() => { order.length = 0; updateSettings.mockClear(); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
@@ -72,4 +73,15 @@ test.each([false, true])("an older save reply preserves a newer edit (already se
   expect(container.querySelector("output")?.textContent).toBe("+900 ms");
   await vi.advanceTimersByTimeAsync(150);
   expect(updateSettings).toHaveBeenLastCalledWith({ globalOffsetMs: 900 });
+});
+
+
+test("failed mode changes show an error and preserve the previous mode", async () => {
+  vi.mocked(api.setMode).mockRejectedValueOnce("Mode unavailable");
+  const { getByRole } = render(App);
+  releaseListen();
+  await tick();
+  await fireEvent.click(getByRole("radio", { name: /Focus/ }));
+  expect(getByRole("alert").textContent).toBe("Mode unavailable");
+  expect(getByRole("radio", { name: /Widget/ }).getAttribute("aria-checked")).toBe("true");
 });

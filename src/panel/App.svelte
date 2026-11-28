@@ -17,6 +17,7 @@
   let server = $state<ServerStatus | null>(null);
   let tab = $state<"live" | "settings">("live");
   let focusPort = $state(0);
+  let actionError: string | null = $state(null);
 
   const port = $derived(settings?.port ?? 7878);
   const mode: Mode = $derived(snapshot?.mode ?? settings?.mode ?? "focus");
@@ -55,12 +56,18 @@
     if (!settings) return null;
     edit(patch);
     const sent = revision;
+    actionError = null;
     try {
       accept(await api.updateSettings(patch), sent);
       return null;
     } catch (e) {
-      accept(await api.getSettings(), sent);
-      return String(e);
+      actionError = String(e);
+      try {
+        accept(await api.getSettings(), sent);
+      } catch (reloadError) {
+        actionError += ` (Could not reload settings: ${String(reloadError)})`;
+      }
+      return actionError;
     }
   }
   function saveSoon(patch: Partial<Settings>) {
@@ -75,9 +82,24 @@
     }, 150);
   }
 
-  function setMode(m: Mode) {
+  async function setMode(m: Mode) {
+    const old = settings?.mode;
     if (settings) settings = { ...settings, mode: m };
-    api.setMode(m);
+    actionError = null;
+    try {
+      await api.setMode(m);
+    } catch (e) {
+      if (settings && settings.mode === m && old) settings = { ...settings, mode: old };
+      actionError = String(e);
+    }
+  }
+  async function retryServer() {
+    actionError = null;
+    try {
+      server = await api.restartServer();
+    } catch (e) {
+      actionError = String(e);
+    }
   }
   function setStyle(mode: Mode, s: Style) {
     if (!settings) return;
@@ -105,7 +127,9 @@
   </nav>
 
   <main>
-    <PortBanner status={server} onFix={fixPort} onRetry={() => api.restartServer().then((s) => (server = s))} />
+    <PortBanner status={server} onFix={fixPort} onRetry={retryServer} />
+
+    {#if actionError}<p class="hint err" role="alert">{actionError}</p>{/if}
 
     {#if !settings}
       <p class="hint">Loading…</p>

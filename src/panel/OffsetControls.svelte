@@ -9,7 +9,16 @@
   }: { globalOffsetMs: number; trackOffsetMs: number; hasTrack: boolean; onGlobal: (ms: number) => void } = $props();
 
   const fmt = (ms: number) => `${ms > 0 ? "+" : ms < 0 ? "−" : "±"}${Math.abs(ms)} ms`;
-  const nudge = (d: number) => invoke("nudge_track_offset", { deltaMs: d });
+  let error: string | null = $state(null);
+  async function timing(command: string, args?: Record<string, number>) {
+    error = null;
+    try {
+      await invoke(command, args);
+    } catch (e) {
+      error = String(e);
+    }
+  }
+  const nudge = (d: number) => timing("nudge_track_offset", { deltaMs: d });
 </script>
 
 <section class="card">
@@ -40,8 +49,9 @@
   <div class="nudges">
     <button class="btn" disabled={!hasTrack} onclick={() => nudge(-100)} aria-label="−100 ms">−100</button>
     <button class="btn" disabled={!hasTrack} onclick={() => nudge(100)} aria-label="+100 ms">+100</button>
-    <button class="btn ghost" disabled={!hasTrack || trackOffsetMs === 0} onclick={() => invoke("reset_track_offset")}>Reset</button>
+    <button class="btn ghost" disabled={!hasTrack || trackOffsetMs === 0} onclick={() => timing("reset_track_offset")}>Reset</button>
   </div>
+  {#if error}<p class="hint err" role="alert">{error}</p>{/if}
 </section>
 
 <style>
