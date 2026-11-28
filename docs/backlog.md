@@ -55,7 +55,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
 
 ## P1
 
-### B-3 · Focus view stops centring the current line after layout changes — **Sprint 1**
+### B-3 · Done · Focus view stops centring the current line after layout changes — **Sprint 1**
 - **Type:** Bug · **Priority:** P1 · **Effort:** S
 - **Rationale:** `src/overlay/FocusView.svelte:33-36` measures `el.offsetTop` / `offsetHeight` inside an `$effect` that only re-runs when `anchor` or `els[anchor]` changes. Layout often changes without either changing, and then the column stays at a stale offset until the next line:
   - **Web font load:** the overlay imports Outfit/Inter/Lora (`main.ts:1-3`). The first measurement uses the fallback font, and line heights change when the real font arrives.

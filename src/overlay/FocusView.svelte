@@ -25,6 +25,7 @@
   const plainRows = $derived(plainText ? plainText.split(/\r?\n/) : []);
 
   let els: HTMLElement[] = $state([]);
+  let column: HTMLDivElement | undefined = $state();
   let offset = $state(0);
   const anchor = $derived(Math.max(0, index));
   const half = $derived(Math.floor(Math.max(1, style.lineCount) / 2));
@@ -32,7 +33,21 @@
   // Center the active line: translate the column so its middle sits at 50%.
   $effect(() => {
     const el = els[anchor];
-    if (el) offset = -(el.offsetTop + el.offsetHeight / 2);
+    const col = column;
+    if (!el || !col) return;
+    let active = true;
+    const measure = () => {
+      if (active) offset = -(el.offsetTop + el.offsetHeight / 2);
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(col);
+    observer?.observe(el);
+    document.fonts?.ready.then(measure);
+    return () => {
+      active = false;
+      observer?.disconnect();
+    };
   });
 
   function look(i: number): string {
@@ -46,7 +61,7 @@
 
 <div class="om-focus" class:panel={style.background === "panel"}>
   {#if lines.length}
-    <div class="column" style="transform: translateY({offset}px)">
+    <div bind:this={column} class="column" style="transform: translateY({offset}px)">
       {#each lines as line, i (i)}
         <p bind:this={els[i]} class="om-line" class:current={i === index} style={look(i)}>
           <RomanText text={line.text || "♪"} roman={roman?.[i] ?? null} {display} />
