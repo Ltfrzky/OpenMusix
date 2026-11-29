@@ -376,6 +376,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nowplaying_live_position_advances_and_caps_at_duration() {
+        use crate::model::{NowPlaying, Source, Track};
+        let (h, port, _sd) = boot().await;
+        let url = format!("http://127.0.0.1:{port}/api/nowplaying");
+        for position_ms in [199000, 200100] {
+            h.modify(|s| s.now_playing = Some(NowPlaying {
+                track: Track { title: "Song".into(), artist: "Artist".into(), duration_ms: Some(200000), ..Default::default() },
+                position_ms, sampled_at: crate::playback::system::now_unix_ms() - 5000,
+                is_playing: true, source: Source::System,
+            }));
+            let json = reqwest::get(&url).await.unwrap().json::<serde_json::Value>().await.unwrap();
+            assert_eq!(json["isPlaying"], true);
+            assert_eq!(json["positionMs"], json["durationMs"]);
+            assert_eq!(json["durationMs"], 200000);
+        }
+        h.modify(|s| {
+            let np = s.now_playing.as_mut().unwrap();
+            np.position_ms = 1000;
+            np.track.duration_ms = None;
+        });
+        let json = reqwest::get(&url).await.unwrap().json::<serde_json::Value>().await.unwrap();
+        assert!(json["positionMs"].as_u64().unwrap() >= 6000);
+        assert!(json["durationMs"].is_null());
+    }
+
+    #[tokio::test]
     async fn nowplaying_endpoints_are_uncached_utf8_and_guarded() {
         use crate::model::{NowPlaying, Source, Track};
         let (h, port, _sd) = boot().await;
