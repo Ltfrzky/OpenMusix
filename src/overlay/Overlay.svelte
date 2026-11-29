@@ -75,7 +75,7 @@
   });
 </script>
 
-{#if snapshot && style && !(snapshot.hideWhenIdle && (np === null || pausedLong))}
+{#if snapshot && style && !(snapshot.hideWhenIdle && (np === null || (!preview && pausedLong)))}
   <div
     class="om-root"
     class:idle={disconnected || np === null}

@@ -174,3 +174,13 @@ test.each(["focus", "widget"] as const)("%s hides plain lyrics and romanization 
   expect(queryByText("No synced lyrics")).toBeNull();
   expect(container.querySelector(".om-line")).toBeNull();
 });
+
+
+test("paused preview stays visible and dimmed after the idle timeout", async () => {
+  vi.useFakeTimers();
+  const snapshot = snap(synced, { hideWhenIdle: true });
+  snapshot.nowPlaying!.isPlaying = false;
+  const { container } = render(Overlay, { snapshot, preview: true });
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(container.querySelector(".om-root.preview.paused")).not.toBeNull();
+});
