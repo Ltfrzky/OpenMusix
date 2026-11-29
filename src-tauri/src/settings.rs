@@ -339,8 +339,8 @@ mod tests {
             })).collect();
         let offsets: HashMap<_, _> = keys.iter().cloned().map(|key| (key, 100)).collect();
         let mut legacy = serde_json::json!({ "trackOffsetsMs": offsets, "hiddenTracks": keys });
-        legacy["trackOffsetsMs"]["artist|夜に駆ける（TV Size）"] = serde_json::json!(250);
-        legacy["hiddenTracks"].as_array_mut().unwrap().push(serde_json::json!("artist|夜に駆ける（TV Size）"));
+        legacy["trackOffsetsMs"]["artist|夜に駆ける(tv size)"] = serde_json::json!(250);
+        legacy["hiddenTracks"].as_array_mut().unwrap().push(serde_json::json!("artist|夜に駆ける(tv size)"));
         std::fs::write(&p, serde_json::to_vec(&legacy).unwrap()).unwrap();
         let store = SettingsStore::load(p.clone());
         let s = store.get();

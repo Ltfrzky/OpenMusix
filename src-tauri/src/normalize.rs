@@ -74,7 +74,13 @@ pub fn match_key(s: &str) -> String {
 /// Re-key saved titles after bracket cleanup expanded to full-width punctuation.
 pub(crate) fn clean_stored_track_key(key: &str) -> String {
     let Some((artist, title)) = key.split_once('|') else { return key.to_string() };
-    format!("{artist}|{}", match_key(&clean_title(title, artist)))
+    // Only undo bracket stripping older builds missed. Re-running the whole cleanup on an
+    // already-keyed title could alter correct keys (NFKC'd hyphens, repeated artist prefixes).
+    let stripped = match_key(&BRACKETS.replace_all(title, ""));
+    if stripped.is_empty() || stripped == title || match_key(&clean_title(title, artist)) != stripped {
+        return key.to_string();
+    }
+    format!("{artist}|{stripped}")
 }
 
 /// Stable key for a track: `artist|title`, both cleaned and keyed.
@@ -90,6 +96,18 @@ pub fn track_key(t: &Track) -> String {
 mod tests {
     use super::*;
 
+    #[test] fn stored_keys_only_lose_missed_brackets() {
+        for (key, want) in [
+            ("a|夜に駆ける(tv size)", "a|夜に駆ける"),
+            ("a|song - live", "a|song - live"),
+            ("a|artist - song", "a|artist - song"),
+            ("a|(intro) - remastered 2011", "a|(intro) - remastered 2011"),
+            ("a|(intro)", "a|(intro)"),
+            ("no-separator", "no-separator"),
+        ] {
+            assert_eq!(clean_stored_track_key(key), want, "{key}");
+        }
+    }
     #[test] fn strips_remaster()  { assert_eq!(clean_title("Song - Remastered 2011", "A"), "Song"); }
     #[test] fn strips_feat()      { assert_eq!(clean_title("Song (feat. X & Y)", "A"), "Song"); assert_eq!(clean_title("Song [ft. X]", "A"), "Song"); }
     #[test] fn strips_live()      { assert_eq!(clean_title("Song - Live at Wembley", "A"), "Song"); }
