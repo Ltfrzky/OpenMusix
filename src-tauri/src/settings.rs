@@ -195,6 +195,18 @@ impl Default for Settings {
 }
 
 impl Settings {
+    fn migrate_track_keys(&mut self) {
+        use crate::normalize::clean_stored_track_key;
+        let mut legacy: Vec<_> = self.track_offsets_ms.keys()
+            .filter(|key| clean_stored_track_key(key) != **key).cloned().collect();
+        legacy.sort();
+        for key in legacy {
+            let offset = self.track_offsets_ms.remove(&key).unwrap();
+            self.track_offsets_ms.entry(clean_stored_track_key(&key)).or_insert(offset);
+        }
+        self.hidden_tracks = self.hidden_tracks.iter().map(|key| clean_stored_track_key(key)).collect();
+    }
+
     fn clamp(&mut self) {
         self.global_offset_ms = self.global_offset_ms.clamp(-OFFSET_LIMIT_MS, OFFSET_LIMIT_MS);
         for v in self.track_offsets_ms.values_mut() {
@@ -222,6 +234,7 @@ impl SettingsStore {
         let settings = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
                 Ok(mut s) => {
+                    s.migrate_track_keys();
                     s.clamp();
                     s
                 }
@@ -276,6 +289,32 @@ mod tests {
         assert_eq!(s.styles.widget.font_size_px, 30);
         assert_eq!(s.styles.widget.preset, "glass");
     }
+    #[test] fn legacy_bracketed_track_keys_migrate_without_overwriting_current_offsets() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        let legacy = crate::normalize::match_key("artist|夜に駆ける（TV Size）");
+        let json = serde_json::json!({
+            "trackOffsetsMs": {
+                legacy.clone(): 100,
+                "artist|夜に駆ける": 250,
+                "other|a  ［live］ b": -100,
+                "artist|(intro)": 50,
+                "invalid": 75,
+            },
+            "hiddenTracks": [legacy, "artist|夜に駆ける", "other|a  ［live］ b", "artist|(intro)"]
+        });
+        std::fs::write(&p, serde_json::to_vec(&json).unwrap()).unwrap();
+        let store = SettingsStore::load(p.clone());
+        let s = store.get();
+        assert_eq!(s.track_offsets_ms, HashMap::from([
+            ("artist|夜に駆ける".into(), 250), ("other|a b".into(), -100),
+            ("artist|(intro)".into(), 50), ("invalid".into(), 75),
+        ]));
+        assert_eq!(s.hidden_tracks, ["artist|(intro)", "artist|夜に駆ける", "other|a b"]);
+        store.update(|_| {}).unwrap();
+        assert_eq!(SettingsStore::load(p).get(), s);
+    }
+
     #[test] fn corrupt_file_backed_up() {
         let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
         std::fs::write(&p, "{not json").unwrap();
