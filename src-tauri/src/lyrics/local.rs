@@ -6,7 +6,12 @@ use std::path::Path;
 
 /// Compare Windows-safe filenames, accepting omitted characters or underscore replacements.
 fn filename_key(s: &str) -> String {
-    match_key(s).chars().filter(|c| !r#"\/:*?"<>|_"#.contains(*c)).collect()
+    let spaced: String = s.chars().map(|c| if r#"\/:*?"<>|_"#.contains(c) { ' ' } else { c }).collect();
+    match_key(&spaced)
+}
+
+fn filename_matches(key: &str, wanted: &str) -> bool {
+    key == wanted || key.replace(' ', "") == wanted.replace(' ', "")
 }
 
 /// Look for an override file whose stem `Artist - Title` matches the track.
@@ -20,7 +25,7 @@ pub fn find_local(dir: &Path, t: &Track) -> Option<LyricsResult> {
         }
         let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
         let Some((a, ti)) = stem.split_once(" - ") else { continue };
-        if filename_key(&clean_artist(a)) != want_artist || filename_key(&clean_title(ti, a)) != want_title {
+        if !filename_matches(&filename_key(&clean_artist(a)), &want_artist) || !filename_matches(&filename_key(&clean_title(ti, a)), &want_title) {
             continue;
         }
         let bytes = std::fs::read(&p).ok()?;
@@ -48,6 +53,10 @@ mod tests {
     #[test] fn filenames_can_omit_or_replace_illegal_characters() {
         for (file, title, artist) in [
             ("ACDC - Thunderstruck.lrc", "Thunderstruck", "AC/DC"),
+            ("AC DC - Thunderstruck.lrc", "Thunderstruck", "AC/DC"),
+            ("Artist - Love Hate.lrc", "Love / Hate", "Artist"),
+            ("Artist - Song.lrc", "Song ?", "Artist"),
+            ("Artist - A B.lrc", "A : B", "Artist"),
             ("AC_DC - Thunderstruck.lrc", "Thunderstruck", "AC/DC"),
             ("The Who - Who Are You.lrc", "Who Are You?", "The Who"),
             ("Bon Iver - Re_ Stacks.lrc", "Re: Stacks", "Bon Iver"),
