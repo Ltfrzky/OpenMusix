@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
 
 static BRACKETS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\s*[\(\[][^\)\]]*[\)\]]").unwrap());
+    LazyLock::new(|| Regex::new(r"\s*[\(\[（［][^\)\]）］]*[\)\]）］]").unwrap());
 static NOISE_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\s+[-\x{2013}\x{2014}]\s+[^-\x{2013}\x{2014}]*\b(remaster(ed)?|live|mono|stereo|edit|version|mix|official|lyrics?|audio|video|hd|4k|feat\.?|ft\.?|single)\b.*$",
@@ -100,5 +100,11 @@ mod tests {
     #[test] fn track_key_combines() {
         let t = crate::model::Track { title: "Song - Remastered".into(), artist: "ArtistVEVO".into(), ..Default::default() };
         assert_eq!(track_key(&t), "artist|song");
+    }
+
+    #[test] fn fullwidth_brackets() {
+        assert_eq!(clean_title("Song（TV Size）", "A"), "Song");
+        assert_eq!(clean_title("夜に駆ける（TV Size）", "A"), "夜に駆ける");
+        assert_eq!(clean_title("Song［Live］", "A"), "Song");
     }
 }

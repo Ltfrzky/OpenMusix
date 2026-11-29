@@ -164,7 +164,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
   - The StyleEditor has its own Focus/Widget tab, which starts on the live mode, and the Monitor previews the tab being edited. Neither changes `settings.mode`.
   - Vitest: switching the editor tab to Widget and changing the size sends `styles.widget.fontSizePx` and doesn't call `set_mode`.
 
-### I-5 · Harden LRC parsing and title normalization
+### I-5 · Done · Sprint 3 · Harden LRC parsing and title normalization
 - **Type:** Improvement · **Priority:** P2 · **Effort:** S
 - **Rationale:**
   - `parse_stamp` (`src-tauri/src/lrc.rs:17-22`) rejects fractions longer than 3 digits, so the stamp is dropped silently and the line disappears (input: `[00:12.3456]Hi` → no line).
