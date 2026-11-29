@@ -33,9 +33,13 @@ test("idle has no reload button", () => {
 
 test("reload errors are shown", async () => {
   vi.mocked(invoke).mockRejectedValueOnce("Reload unavailable");
-  const { getByRole, getByText } = render(NowPlayingCard, { snapshot, artBase: "" });
+  const { getByRole, getByText, queryByText, rerender } = render(NowPlayingCard, { snapshot, artBase: "" });
   await fireEvent.click(getByRole("button", { name: "Reload" }));
   expect(getByText("Reload unavailable")).toBeTruthy();
+  await rerender({ snapshot: { ...snapshot }, artBase: "" });
+  expect(getByText("Reload unavailable")).toBeTruthy();
+  await rerender({ snapshot: { ...snapshot, trackKey: "artist|next" }, artBase: "" });
+  expect(queryByText("Reload unavailable")).toBeNull();
 });
 
 

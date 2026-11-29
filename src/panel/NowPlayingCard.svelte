@@ -43,6 +43,11 @@
 
   let reloadError: string | null = $state(null);
   let reloading = $state(false);
+  const trackKey = $derived(snapshot?.trackKey);
+  $effect(() => {
+    trackKey;
+    reloadError = null;
+  });
   async function reload() {
     reloading = true;
     reloadError = null;
