@@ -49,12 +49,13 @@
     reloadError = null;
   });
   async function reload() {
+    const requestedTrack = trackKey;
     reloading = true;
     reloadError = null;
     try {
       await api.reloadLyrics();
     } catch (e) {
-      reloadError = String(e);
+      if (trackKey === requestedTrack) reloadError = String(e);
     } finally {
       reloading = false;
     }

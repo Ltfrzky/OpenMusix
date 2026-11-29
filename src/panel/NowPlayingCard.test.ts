@@ -43,6 +43,17 @@ test("reload errors are shown", async () => {
 });
 
 
+test("late reload errors do not follow a track change", async () => {
+  let reject!: (error: string) => void;
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise((_, r) => { reject = r; }));
+  const { getByRole, queryByText, rerender } = render(NowPlayingCard, { snapshot, artBase: "" });
+  await fireEvent.click(getByRole("button", { name: "Reload" }));
+  await rerender({ snapshot: { ...snapshot, trackKey: "artist|next" }, artBase: "" });
+  reject("Reload unavailable");
+  await new Promise((r) => setTimeout(r, 0));
+  expect(queryByText("Reload unavailable")).toBeNull();
+});
+
 test("hide toggle reports the desired state and follows the snapshot", async () => {
   const onHide = vi.fn(async () => null);
   const { getByRole, rerender } = render(NowPlayingCard, { snapshot, artBase: "", onHide });
