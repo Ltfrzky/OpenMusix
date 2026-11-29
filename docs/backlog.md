@@ -150,7 +150,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
   - The loop runs only when there are synced lines and playback is playing. Otherwise `index` is computed once and the loop stops. Alternatively, a `setTimeout` to the next line boundary replaces rAF.
   - Vitest: with `lines = []`, or `isPlaying: false`, the rAF stub isn't called again after the first frame. Line changes still happen on time (existing tests plus one timing test).
 
-### I-3 · Spotify poller re-broadcasts the full snapshot every 2 s
+### I-3 · Done · Sprint 3 · Spotify poller re-broadcasts the full snapshot every 2 s
 - **Type:** Improvement · **Priority:** P2 · **Effort:** S
 - **Rationale:** `run_poller` (`src-tauri/src/playback/spotify.rs:154`) sends an event whenever the parsed snapshot differs from the previous one. `position_ms` and `sampled_at` change on every poll, so it sends every 2 s. Each event rewrites `now_playing` in the hub, which pushes the whole snapshot (all lyrics, both styles) to every WebSocket client and the panel (`server.rs:157-175`, `app.rs:181-190`). The Linux and macOS pollers already use `changed_beyond_drift` (`playback/system.rs:111-128`) to avoid this.
 - **Acceptance criteria:**
