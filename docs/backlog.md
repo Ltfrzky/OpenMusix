@@ -157,7 +157,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
   - The Spotify poller only sends when `changed_beyond_drift(last, new)` is true (track, play state, or drift > 1.5 s).
   - Cargo test: two polls 2 s apart with normal progress → one event. A seek → a second event.
 
-### I-4 · Edit Focus and Widget looks without switching the live layout
+### I-4 · Done · Sprint 3 · Edit Focus and Widget looks without switching the live layout
 - **Type:** Improvement · **Priority:** P2 · **Effort:** M
 - **Rationale:** The StyleEditor always edits `settings.styles[mode]`, where `mode` is the live layout (`src/panel/App.svelte:137`). A streamer with a pinned `?mode=widget` source who is live in Focus has to flip the live layout to restyle the widget. The flip is visible on stream for any source that follows the switch.
 - **Acceptance criteria:**

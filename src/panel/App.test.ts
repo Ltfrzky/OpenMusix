@@ -108,3 +108,29 @@ test("hide toggle saves only hidden track keys and can restore the song", async 
   await fireEvent.click(getByRole("checkbox", { name: "Hide lyrics for this song" }));
   expect(updateSettings).toHaveBeenLastCalledWith({ hiddenTracks: ["other|song"] });
 });
+
+test("style tabs preview and edit independently of the live layout", async () => {
+  vi.useFakeTimers();
+  vi.mocked(api.setMode).mockClear();
+  const { getByRole, container } = render(App);
+  releaseListen();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(getByRole("tab", { name: "Widget" }).getAttribute("aria-selected")).toBe("true");
+  await fireEvent.click(getByRole("tab", { name: "Focus" }));
+  expect(container.querySelector(".monitor .source.focus")).toBeTruthy();
+  expect(getByRole("radio", { name: /Widget/ }).getAttribute("aria-checked")).toBe("true");
+  receiveSnapshot({
+    nowPlaying: null, trackKey: null, mode: "focus", styles: settings.styles,
+    lyrics: { status: "loading" }, globalOffsetMs: 0, trackOffsetMs: 0,
+    lyricsHidden: false, showPlainLyrics: false, hideWhenIdle: false,
+    romanize: { enabled: false, display: "below" }, roman: null, romanMissing: [],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  await fireEvent.click(getByRole("tab", { name: "Widget" }));
+  expect(container.querySelector(".monitor .source.widget")).toBeTruthy();
+  await fireEvent.input(getByRole("heading", { name: "Look · Widget" }).closest("section")!.querySelector("input[type=range]")!, { target: { value: "36" } });
+  await vi.advanceTimersByTimeAsync(150);
+  expect(updateSettings).toHaveBeenLastCalledWith({ styles: { focus: settings.styles.focus, widget: { ...settings.styles.widget, fontSizePx: 36, preset: "custom" } } });
+  expect(api.setMode).not.toHaveBeenCalled();
+  expect(getByRole("radio", { name: /Focus/ }).getAttribute("aria-checked")).toBe("true");
+});

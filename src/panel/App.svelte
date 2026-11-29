@@ -17,10 +17,12 @@
   let server = $state<ServerStatus | null>(null);
   let tab = $state<"live" | "settings">("live");
   let focusPort = $state(0);
+  let editorMode = $state<Mode | null>(null);
   let actionError: string | null = $state(null);
 
   const port = $derived(settings?.port ?? 7878);
   const mode: Mode = $derived(snapshot?.mode ?? settings?.mode ?? "focus");
+  const styleMode = $derived(editorMode ?? mode);
   const artBase = $derived(`http://127.0.0.1:${port}`);
 
   onMount(() => {
@@ -158,7 +160,7 @@
               </button>
             </div>
           </div>
-          <Monitor {snapshot} {mode} {artBase} />
+          <Monitor {snapshot} mode={styleMode} {artBase} />
           <ObsUrl {port} />
         </div>
         <aside class="controls">
@@ -168,7 +170,7 @@
             hasTrack={!!snapshot?.trackKey}
             onGlobal={(ms) => saveSoon({ globalOffsetMs: ms })}
           />
-          <StyleEditor {mode} style={settings.styles[mode]} onChange={(s) => setStyle(mode, s)} />
+          <StyleEditor mode={styleMode} style={settings.styles[styleMode]} onModeChange={(m) => (editorMode = m)} onChange={(s) => setStyle(styleMode, s)} />
         </aside>
       </div>
     {:else}
