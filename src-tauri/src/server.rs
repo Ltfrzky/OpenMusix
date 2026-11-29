@@ -227,7 +227,7 @@ fn bind_error(port: u16, error: std::io::Error) -> ServerStatus {
         std::io::ErrorKind::AddrInUse => ServerStatus::PortInUse { port },
         std::io::ErrorKind::PermissionDenied => ServerStatus::Failed {
             port,
-            message: format!("Port {port} needs elevated rights or is reserved by the OS."),
+            message: format!("Port {port} is reserved by the OS, needs elevated rights, or is held exclusively by another program."),
         },
         _ => ServerStatus::Failed { port, message: error.to_string() },
     }
@@ -254,7 +254,7 @@ mod tests {
     fn bind_errors_distinguish_permissions_from_busy_ports() {
         use std::io::{Error, ErrorKind};
         assert_eq!(bind_error(80, Error::from(ErrorKind::PermissionDenied)), ServerStatus::Failed {
-            port: 80, message: "Port 80 needs elevated rights or is reserved by the OS.".into(),
+            port: 80, message: "Port 80 is reserved by the OS, needs elevated rights, or is held exclusively by another program.".into(),
         });
         assert_eq!(bind_error(80, Error::from(ErrorKind::AddrInUse)), ServerStatus::PortInUse { port: 80 });
         assert!(matches!(bind_error(80, Error::from(ErrorKind::Other)), ServerStatus::Failed { .. }));
