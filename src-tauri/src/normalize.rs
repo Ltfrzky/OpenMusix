@@ -74,8 +74,7 @@ pub fn match_key(s: &str) -> String {
 /// Re-key saved titles after bracket cleanup expanded to full-width punctuation.
 pub(crate) fn clean_stored_track_key(key: &str) -> String {
     let Some((artist, title)) = key.split_once('|') else { return key.to_string() };
-    let cleaned = collapse(&BRACKETS.replace_all(title, ""));
-    if cleaned.is_empty() { key.to_string() } else { format!("{artist}|{cleaned}") }
+    format!("{artist}|{}", match_key(&clean_title(title, artist)))
 }
 
 /// Stable key for a track: `artist|title`, both cleaned and keyed.

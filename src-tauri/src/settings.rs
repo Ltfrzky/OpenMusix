@@ -161,6 +161,9 @@ pub struct Settings {
     pub global_offset_ms: i32,
     pub track_offsets_ms: HashMap<String, i32>,
     pub hidden_tracks: Vec<String>,
+    // Legacy files default to false; fresh settings need no migration.
+    #[serde(default)]
+    pub track_keys_migrated: bool,
     pub styles: Styles,
     pub show_plain_lyrics: bool,
     pub hide_when_idle: bool,
@@ -182,6 +185,7 @@ impl Default for Settings {
             global_offset_ms: 0,
             track_offsets_ms: HashMap::new(),
             hidden_tracks: Vec::new(),
+            track_keys_migrated: true,
             styles: Styles::default(),
             show_plain_lyrics: false,
             hide_when_idle: false,
@@ -196,6 +200,7 @@ impl Default for Settings {
 
 impl Settings {
     fn migrate_track_keys(&mut self) {
+        if self.track_keys_migrated { return; }
         use crate::normalize::clean_stored_track_key;
         let mut legacy: Vec<_> = self.track_offsets_ms.keys()
             .filter(|key| clean_stored_track_key(key) != **key).cloned().collect();
@@ -205,6 +210,7 @@ impl Settings {
             self.track_offsets_ms.entry(clean_stored_track_key(&key)).or_insert(offset);
         }
         self.hidden_tracks = self.hidden_tracks.iter().map(|key| clean_stored_track_key(key)).collect();
+        self.track_keys_migrated = true;
     }
 
     fn clamp(&mut self) {
@@ -231,9 +237,11 @@ pub struct SettingsStore {
 impl SettingsStore {
     /// Never fails: a missing file gives defaults; a corrupt one is copied to `.bak` first.
     pub fn load(path: PathBuf) -> Self {
+        let mut migrated = false;
         let settings = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
                 Ok(mut s) => {
+                    migrated = !s.track_keys_migrated;
                     s.migrate_track_keys();
                     s.clamp();
                     s
@@ -248,7 +256,13 @@ impl SettingsStore {
             },
             Err(_) => Settings::default(),
         };
-        Self { path, current: RwLock::new(settings) }
+        let store = Self { path, current: RwLock::new(settings) };
+        if migrated {
+            if let Err(e) = store.update(|_| {}) {
+                tracing::warn!("could not persist track key migration: {e}");
+            }
+        }
+        store
     }
 
     pub fn get(&self) -> Settings {
@@ -313,6 +327,39 @@ mod tests {
         assert_eq!(s.hidden_tracks, ["artist|(intro)", "artist|夜に駆ける", "other|a b"]);
         store.update(|_| {}).unwrap();
         assert_eq!(SettingsStore::load(p).get(), s);
+    }
+
+    #[test] fn migration_preserves_fallback_titles_and_runs_once_across_loads() {
+        use crate::normalize::track_key;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        let keys: Vec<_> = ["(Intro) - Remastered 2011", "Artist - (Intro)", "(Intro) feat. X"]
+            .into_iter().map(|title| track_key(&crate::model::Track {
+                title: title.into(), artist: "Artist".into(), ..Default::default()
+            })).collect();
+        let offsets: HashMap<_, _> = keys.iter().cloned().map(|key| (key, 100)).collect();
+        let mut legacy = serde_json::json!({ "trackOffsetsMs": offsets, "hiddenTracks": keys });
+        legacy["trackOffsetsMs"]["artist|夜に駆ける（TV Size）"] = serde_json::json!(250);
+        legacy["hiddenTracks"].as_array_mut().unwrap().push(serde_json::json!("artist|夜に駆ける（TV Size）"));
+        std::fs::write(&p, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let store = SettingsStore::load(p.clone());
+        let s = store.get();
+        for key in keys {
+            assert_eq!(s.track_offsets_ms.get(&key), Some(&100), "{key}");
+            assert!(s.hidden_tracks.contains(&key), "{key}");
+        }
+        assert_eq!(s.track_offsets_ms.get("artist|夜に駆ける"), Some(&250));
+        assert!(s.hidden_tracks.contains(&"artist|夜に駆ける".into()));
+        // Loading alone must persist the migration marker, without a settings edit.
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(saved["trackKeysMigrated"], true);
+        assert_eq!(SettingsStore::load(p.clone()).get(), s);
+        // Keys written after migration (including ambiguous artist separators) stay untouched.
+        let saved = store.update(|s| {
+            s.track_offsets_ms.insert("artist|part|(intro) tail".into(), 75);
+            s.hidden_tracks.push("artist|part|(intro) tail".into());
+        }).unwrap();
+        assert_eq!(SettingsStore::load(p).get(), saved);
     }
 
     #[test] fn corrupt_file_backed_up() {
