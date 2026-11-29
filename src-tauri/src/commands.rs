@@ -105,6 +105,21 @@ fn collect_effect_errors(effects: impl IntoIterator<Item = Result<(), String>>) 
     if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
 }
 
+fn apply_port_restart(
+    status: ServerStatus,
+    floating: bool,
+    reconnect: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let result = match status {
+        ServerStatus::Running { .. } => Ok(()),
+        ServerStatus::PortInUse { port } => Err(format!("Port {port} is already in use.")),
+        ServerStatus::Failed { message, .. } => Err(message),
+    };
+    result?;
+    if floating { reconnect()?; }
+    Ok(())
+}
+
 type Ctx<'a> = State<'a, Arc<AppCtx>>;
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -163,15 +178,10 @@ pub async fn update_settings(app: AppHandle, ctx: Ctx<'_>, patch: serde_json::Va
         }));
     }
     if new.port != old.port {
-        effects.push(match ctx.restart_server(&app).await {
-            ServerStatus::Running { .. } => Ok(()),
-            ServerStatus::PortInUse { port } => Err(format!("Port {port} is already in use.")),
-            ServerStatus::Failed { message, .. } => Err(message),
-        });
-        if ctx.settings.get().floating_window {
-            effects.push(shell::floating_window(&app, false, new.port).map_err(err));
-            effects.push(shell::floating_window(&app, true, new.port).map_err(err));
-        }
+        let status = ctx.restart_server(&app).await;
+        effects.push(apply_port_restart(status, ctx.settings.get().floating_window, || {
+            shell::refresh_floating_window(&app, new.port).map_err(err)
+        }));
     }
     collect_effect_errors(effects)?;
     Ok(ctx.settings.get())
@@ -328,6 +338,22 @@ pub fn show_main(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn port_restart_reconnects_only_enabled_windows_after_success() {
+        let mut calls = 0;
+        apply_port_restart(ServerStatus::Running { port: 9000 }, true, || { calls += 1; Ok(()) }).unwrap();
+        assert_eq!(calls, 1);
+        apply_port_restart(ServerStatus::Running { port: 9000 }, false, || panic!("disabled window")).unwrap();
+        for (status, expected) in [
+            (ServerStatus::PortInUse { port: 9000 }, "Port 9000 is already in use."),
+            (ServerStatus::Failed { port: 9000, message: "Denied".into() }, "Denied"),
+        ] {
+            assert_eq!(apply_port_restart(status, true, || { calls += 1; Ok(()) }), Err(expected.into()));
+            assert_eq!(calls, 1, "failed restart must not navigate");
+        }
+        assert_eq!(apply_port_restart(ServerStatus::Running { port: 9000 }, true,
+            || Err("Navigation failed".into())), Err("Navigation failed".into()));
+    }
+
     #[test] fn effects_all_run_and_report_each_failure() {
         let mut calls = Vec::new();
         let effects = [Err("autostart failed".to_string()), Ok(()), Err("port failed".to_string())]

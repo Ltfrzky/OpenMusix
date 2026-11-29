@@ -126,6 +126,19 @@ pub fn register_hotkey(app: &AppHandle, previous: Option<&str>, accel: &str, act
     })
 }
 
+fn floating_url(mut url: url::Url, port: u16) -> url::Url {
+    url.set_query(Some(&format!("float=1&port={port}")));
+    url
+}
+
+/// Reconnect the existing window without queuing its destruction.
+pub fn refresh_floating_window(app: &AppHandle, port: u16) -> tauri::Result<()> {
+    if let Some(w) = app.get_webview_window("float") {
+        w.navigate(floating_url(w.url()?, port))?;
+    }
+    Ok(())
+}
+
 /// Show or close the always-on-top transparent read-along window.
 pub fn floating_window(app: &AppHandle, on: bool, port: u16) -> tauri::Result<()> {
     let existing = app.get_webview_window("float");
@@ -158,6 +171,20 @@ pub fn floating_window(app: &AppHandle, on: bool, port: u16) -> tauri::Result<()
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test] fn floating_port_navigation_keeps_the_app_origin_and_path() {
+        for current in [
+            "http://tauri.localhost/overlay.html?float=1&port=7878",
+            "tauri://localhost/overlay.html?float=1&port=7878",
+            "http://localhost:1420/overlay.html?float=1&port=7878",
+        ] {
+            let old = url::Url::parse(current).unwrap();
+            let next = floating_url(old.clone(), 9000);
+            assert_eq!(&next[..url::Position::BeforePath], &old[..url::Position::BeforePath]);
+            assert_eq!(next.path(), old.path());
+            assert_eq!(next.query(), Some("float=1&port=9000"));
+        }
+    }
 
     #[test] fn unchanged_unregistered_shortcut_retries_registration() {
         let mut registered = false;
