@@ -65,12 +65,18 @@ pub enum HotkeyAction {
 fn replace_hotkey(
     previous: Option<&str>,
     accel: &str,
+    is_registered: impl FnOnce(Shortcut) -> bool,
     register: impl FnOnce(Shortcut) -> Result<(), String>,
     mut unregister: impl FnMut(Shortcut) -> Result<(), String>,
 ) -> Result<(), String> {
     let next = if accel.is_empty() { None } else { Some(accel.parse::<Shortcut>().map_err(|e| e.to_string())?) };
     let old = previous.filter(|p| !p.is_empty()).and_then(|p| p.parse::<Shortcut>().ok());
-    if old == next { return Ok(()); }
+    if old == next {
+        if let Some(key) = next {
+            if !is_registered(key) { register(key)?; }
+        }
+        return Ok(());
+    }
     if let Some(key) = next { register(key)?; }
     if let Some(key) = old {
         if let Err(e) = unregister(key) {
@@ -83,7 +89,7 @@ fn replace_hotkey(
 
 pub fn register_hotkey(app: &AppHandle, previous: Option<&str>, accel: &str, action: HotkeyAction) -> Result<(), String> {
     let gs = app.global_shortcut();
-    replace_hotkey(previous, accel, |key| {
+    replace_hotkey(previous, accel, |key| gs.is_registered(key), |key| {
         if gs.is_registered(key) {
             return Err("Shortcut is already assigned in OpenMusix.".into());
         }
@@ -137,36 +143,43 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
+    #[test] fn unchanged_unregistered_shortcut_retries_registration() {
+        let mut registered = false;
+        replace_hotkey(Some("Ctrl+Alt+F7"), "Ctrl+Alt+F7", |_| false,
+            |_| { registered = true; Ok(()) }, |_| panic!("same binding must not be removed")).unwrap();
+        assert!(registered);
+    }
+
     #[test] fn failed_registration_keeps_old_binding() {
         let removed = RefCell::new(Vec::new());
-        let r = replace_hotkey(Some("Ctrl+Alt+L"), "Ctrl+Alt+F7",
+        let r = replace_hotkey(Some("Ctrl+Alt+L"), "Ctrl+Alt+F7", |_| true,
             |_| Err("already registered".into()), |key| { removed.borrow_mut().push(key); Ok(()) });
         assert_eq!(r, Err("already registered".into()));
         assert!(removed.borrow().is_empty());
     }
     #[test] fn replacement_registers_before_removing_and_can_disable() {
         let calls = RefCell::new(Vec::new());
-        replace_hotkey(Some("Ctrl+Alt+L"), "Ctrl+Alt+F7",
+        replace_hotkey(Some("Ctrl+Alt+L"), "Ctrl+Alt+F7", |_| true,
             |_| { calls.borrow_mut().push("register"); Ok(()) },
             |_| { calls.borrow_mut().push("unregister"); Ok(()) }).unwrap();
         assert_eq!(*calls.borrow(), ["register", "unregister"]);
         calls.borrow_mut().clear();
-        replace_hotkey(Some("Ctrl+Alt+F7"), "",
+        replace_hotkey(Some("Ctrl+Alt+F7"), "", |_| true,
             |_| panic!("empty shortcuts must not register"),
             |_| { calls.borrow_mut().push("unregister"); Ok(()) }).unwrap();
         assert_eq!(*calls.borrow(), ["unregister"]);
     }
     #[test] fn equivalent_or_invalid_shortcuts_do_not_remove_old_binding() {
-        replace_hotkey(Some("Ctrl+Alt+L"), "Control+Alt+KeyL",
+        replace_hotkey(Some("Ctrl+Alt+L"), "Control+Alt+KeyL", |_| true,
             |_| panic!("equivalent shortcut"), |_| panic!("equivalent shortcut")).unwrap();
-        assert!(replace_hotkey(Some("Ctrl+Alt+L"), "not a shortcut",
+        assert!(replace_hotkey(Some("Ctrl+Alt+L"), "not a shortcut", |_| true,
             |_| panic!("invalid shortcut"), |_| panic!("invalid shortcut")).is_err());
     }
     #[test] fn failed_removal_discards_new_binding() {
         let old = "Ctrl+Alt+L".parse::<Shortcut>().unwrap();
         let new = "Ctrl+Alt+F7".parse::<Shortcut>().unwrap();
         let removed = RefCell::new(Vec::new());
-        assert!(replace_hotkey(Some("Ctrl+Alt+L"), "Ctrl+Alt+F7", |_| Ok(()), |key| {
+        assert!(replace_hotkey(Some("Ctrl+Alt+L"), "Ctrl+Alt+F7", |_| true, |_| Ok(()), |key| {
             removed.borrow_mut().push(key);
             if key == old { Err("cannot remove".into()) } else { Ok(()) }
         }).is_err());

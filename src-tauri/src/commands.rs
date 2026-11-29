@@ -87,10 +87,11 @@ fn apply_hotkey(
     store: &crate::settings::SettingsStore,
     old: &str,
     new: &str,
+    retry: bool,
     field: fn(&mut Settings) -> &mut String,
     effect: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    if old != new {
+    if old != new || retry {
         if let Err(e) = effect() {
             store.update(|s| *field(s) = old.to_string()).map_err(err)?;
             return Err(format!("Hotkey not available: {e}"));
@@ -123,6 +124,7 @@ pub fn get_settings(ctx: Ctx<'_>) -> Settings {
 #[tauri::command]
 pub async fn update_settings(app: AppHandle, ctx: Ctx<'_>, patch: serde_json::Value) -> Result<Settings, String> {
     let old = ctx.settings.get();
+    let requested_hotkeys = ["hotkey", "nudgeEarlierHotkey", "nudgeLaterHotkey"].map(|key| patch.get(key).is_some());
     let mut bad = None;
     let new = ctx
         .settings
@@ -146,8 +148,8 @@ pub async fn update_settings(app: AppHandle, ctx: Ctx<'_>, patch: serde_json::Va
         (&old.nudge_later_hotkey, &new.nudge_later_hotkey, |s| &mut s.nudge_later_hotkey, HotkeyAction::NudgeLater),
     ];
     let mut effects = Vec::new();
-    for (old, new, field, action) in bindings {
-        effects.push(apply_hotkey(&ctx.settings, old, new, field, || shell::register_hotkey(&app, Some(old), new, action)));
+    for ((old, new, field, action), retry) in bindings.into_iter().zip(requested_hotkeys) {
+        effects.push(apply_hotkey(&ctx.settings, old, new, retry, field, || shell::register_hotkey(&app, Some(old), new, action)));
     }
     if new.start_with_windows != old.start_with_windows {
         effects.push(apply_toggle(&ctx.settings, old.start_with_windows, new.start_with_windows, |s| &mut s.start_with_windows, || {
@@ -388,6 +390,19 @@ mod tests {
         assert_eq!(serde_json::to_value(&snap).unwrap()["lyricsHidden"], false);
         assert_eq!(snap.lyrics, lyrics);
     }
+    #[test] fn unchanged_hotkey_can_retry_a_failed_startup_registration() {
+        let d = tempfile::tempdir().unwrap();
+        let store = crate::settings::SettingsStore::load(d.path().join("settings.json"));
+        let mut called = false;
+        apply_hotkey(&store, "Ctrl+Alt+F7", "Ctrl+Alt+F7", true, |s| &mut s.nudge_earlier_hotkey, || {
+            called = true;
+            Ok(())
+        }).unwrap();
+        assert!(called);
+        apply_hotkey(&store, "Ctrl+Alt+F7", "Ctrl+Alt+F7", false, |s| &mut s.nudge_earlier_hotkey,
+            || panic!("unrelated settings must not retry shortcuts")).unwrap();
+    }
+
     #[test] fn failed_hotkey_restores_saved_binding_and_keeps_other_settings() {
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("settings.json");
@@ -397,7 +412,7 @@ mod tests {
             s.nudge_later_hotkey = "Ctrl+Alt+F8".into();
             s.global_offset_ms = 250;
         }).unwrap();
-        let r = apply_hotkey(&store, "Ctrl+Alt+F6", "Ctrl+Alt+F7", |s| &mut s.nudge_earlier_hotkey, || Err("conflict".into()));
+        let r = apply_hotkey(&store, "Ctrl+Alt+F6", "Ctrl+Alt+F7", false, |s| &mut s.nudge_earlier_hotkey, || Err("conflict".into()));
         assert_eq!(r, Err("Hotkey not available: conflict".into()));
         let saved = crate::settings::SettingsStore::load(path).get();
         assert_eq!(saved.nudge_earlier_hotkey, "Ctrl+Alt+F6");
