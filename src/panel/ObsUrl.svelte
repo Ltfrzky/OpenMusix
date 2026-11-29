@@ -81,6 +81,24 @@
       </button>
     </li>
   </ul>
+  <header class="sub">
+    <h2>Now playing</h2>
+    <p class="hint">Plain text for URL readers, JSON for bots. Empty text and JSON null when idle.</p>
+  </header>
+  <ul>
+    {#each [{ id: "text", path: "/nowplaying.txt" }, { id: "JSON", path: "/api/nowplaying" }] as r (r.id)}
+      {@const url = `http://127.0.0.1:${port}${r.path}`}
+      <li>
+        <div class="txt">
+          <span class="label">Now playing · {r.id}</span>
+          <span class="url">{url.replace("http://", "")}</span>
+        </div>
+        <button class="btn" onclick={() => copy(r.id, url)} aria-label="Copy now playing {r.id} URL">
+          <span class="icon">{copied === r.id ? "check" : "content_copy"}</span>
+        </button>
+      </li>
+    {/each}
+  </ul>
   {#if copyError}
     <p class="hint err" role="alert">Copy failed. Press Ctrl+C to copy the selected URL.</p>
     <input aria-label="URL to copy" readonly value={fallback} bind:this={fallbackInput} />

@@ -194,7 +194,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
   - Registration conflicts are reported and the old binding is kept, as `update_settings` already does for the hotkey.
   - Cargo test of settings defaults and round trip. Manual check: the hotkey changes `trackOffsetMs` in the snapshot while another app has focus.
 
-### F-4 · Plain-text / JSON "now playing" endpoint for OBS Text sources and bots
+### F-4 · Done · Sprint 3 · Plain-text / JSON "now playing" endpoint for OBS Text sources and bots
 - **Type:** Feature · **Priority:** P2 · **Effort:** S
 - **Rationale:** Streamers often want "Now playing: Artist – Title" as an OBS Text (read from file/URL) element or for a chat bot, separately from the lyrics overlay. The hub already has this data (`hub.rs` `Snapshot.now_playing`). The server only exposes the full WebSocket (`server.rs:181-191`).
 - **Acceptance criteria:**

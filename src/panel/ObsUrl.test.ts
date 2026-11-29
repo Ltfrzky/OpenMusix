@@ -30,3 +30,12 @@ test("clipboard rejection selects the full URL for manual copying", async () => 
   expect(input.selectionStart).toBe(0);
   expect(input.selectionEnd).toBe(input.value.length);
 });
+
+test.each([["text", "/nowplaying.txt"], ["JSON", "/api/nowplaying"]])("copies now playing %s URL", async (label, path) => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const { getByRole, getByText } = render(ObsUrl, { port: 9000 });
+  expect(getByText(`127.0.0.1:9000${path}`)).toBeTruthy();
+  await fireEvent.click(getByRole("button", { name: `Copy now playing ${label} URL` }));
+  expect(writeText).toHaveBeenCalledWith(`http://127.0.0.1:9000${path}`);
+});
