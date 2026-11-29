@@ -1,12 +1,12 @@
 //! Desktop shell: tray icon, global hotkey and the floating read-along window.
 use crate::app::AppCtx;
-use crate::commands::{set_mode_inner, toggle_mode_inner};
+use crate::commands::{nudge_track_offset_inner, set_mode_inner, toggle_mode_inner};
 use crate::settings::Mode;
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 pub fn toggle_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -54,19 +54,54 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Register `accel` as the mode-toggle hotkey, unregistering `previous` first.
-pub fn register_hotkey(app: &AppHandle, previous: Option<&str>, accel: &str) -> Result<(), String> {
-    let gs = app.global_shortcut();
-    if let Some(p) = previous {
-        let _ = gs.unregister(p);
-    }
-    gs.on_shortcut(accel, |app, _shortcut, event| {
-        if event.state == ShortcutState::Pressed {
-            let ctx = app.state::<Arc<AppCtx>>();
-            let _ = toggle_mode_inner(&ctx);
+#[derive(Clone, Copy)]
+pub enum HotkeyAction {
+    ToggleMode,
+    NudgeEarlier,
+    NudgeLater,
+}
+
+/// Register first so a conflict leaves the old binding working. Empty means disabled.
+fn replace_hotkey(
+    previous: Option<&str>,
+    accel: &str,
+    register: impl FnOnce(Shortcut) -> Result<(), String>,
+    mut unregister: impl FnMut(Shortcut) -> Result<(), String>,
+) -> Result<(), String> {
+    let next = if accel.is_empty() { None } else { Some(accel.parse::<Shortcut>().map_err(|e| e.to_string())?) };
+    let old = previous.filter(|p| !p.is_empty()).and_then(|p| p.parse::<Shortcut>().ok());
+    if old == next { return Ok(()); }
+    if let Some(key) = next { register(key)?; }
+    if let Some(key) = old {
+        if let Err(e) = unregister(key) {
+            if let Some(key) = next { let _ = unregister(key); }
+            return Err(e);
         }
+    }
+    Ok(())
+}
+
+pub fn register_hotkey(app: &AppHandle, previous: Option<&str>, accel: &str, action: HotkeyAction) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    replace_hotkey(previous, accel, |key| {
+        if gs.is_registered(key) {
+            return Err("Shortcut is already assigned in OpenMusix.".into());
+        }
+        gs.on_shortcut(key, move |app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                let ctx = app.state::<Arc<AppCtx>>();
+                let result = match action {
+                    HotkeyAction::ToggleMode => toggle_mode_inner(&ctx).map(|_| ()),
+                    // Positive offsets show lyrics earlier, matching the panel timing controls.
+                    HotkeyAction::NudgeEarlier => nudge_track_offset_inner(&ctx, 100).map(|_| ()),
+                    HotkeyAction::NudgeLater => nudge_track_offset_inner(&ctx, -100).map(|_| ()),
+                };
+                if let Err(e) = result { tracing::warn!("hotkey action failed: {e}"); }
+            }
+        }).map_err(|e| e.to_string())
+    }, |key| {
+        if gs.is_registered(key) { gs.unregister(key).map_err(|e| e.to_string()) } else { Ok(()) }
     })
-    .map_err(|e| e.to_string())
 }
 
 /// Show or close the always-on-top transparent read-along window.
@@ -94,5 +129,47 @@ pub fn floating_window(app: &AppHandle, on: bool, port: u16) -> tauri::Result<()
             w.close()
         }
         (false, None) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test] fn failed_registration_keeps_old_binding() {
+        let removed = RefCell::new(Vec::new());
+        let r = replace_hotkey(Some("Ctrl+Alt+L"), "Ctrl+Alt+F7",
+            |_| Err("already registered".into()), |key| { removed.borrow_mut().push(key); Ok(()) });
+        assert_eq!(r, Err("already registered".into()));
+        assert!(removed.borrow().is_empty());
+    }
+    #[test] fn replacement_registers_before_removing_and_can_disable() {
+        let calls = RefCell::new(Vec::new());
+        replace_hotkey(Some("Ctrl+Alt+L"), "Ctrl+Alt+F7",
+            |_| { calls.borrow_mut().push("register"); Ok(()) },
+            |_| { calls.borrow_mut().push("unregister"); Ok(()) }).unwrap();
+        assert_eq!(*calls.borrow(), ["register", "unregister"]);
+        calls.borrow_mut().clear();
+        replace_hotkey(Some("Ctrl+Alt+F7"), "",
+            |_| panic!("empty shortcuts must not register"),
+            |_| { calls.borrow_mut().push("unregister"); Ok(()) }).unwrap();
+        assert_eq!(*calls.borrow(), ["unregister"]);
+    }
+    #[test] fn equivalent_or_invalid_shortcuts_do_not_remove_old_binding() {
+        replace_hotkey(Some("Ctrl+Alt+L"), "Control+Alt+KeyL",
+            |_| panic!("equivalent shortcut"), |_| panic!("equivalent shortcut")).unwrap();
+        assert!(replace_hotkey(Some("Ctrl+Alt+L"), "not a shortcut",
+            |_| panic!("invalid shortcut"), |_| panic!("invalid shortcut")).is_err());
+    }
+    #[test] fn failed_removal_discards_new_binding() {
+        let old = "Ctrl+Alt+L".parse::<Shortcut>().unwrap();
+        let new = "Ctrl+Alt+F7".parse::<Shortcut>().unwrap();
+        let removed = RefCell::new(Vec::new());
+        assert!(replace_hotkey(Some("Ctrl+Alt+L"), "Ctrl+Alt+F7", |_| Ok(()), |key| {
+            removed.borrow_mut().push(key);
+            if key == old { Err("cannot remove".into()) } else { Ok(()) }
+        }).is_err());
+        assert_eq!(*removed.borrow(), [old, new]);
     }
 }

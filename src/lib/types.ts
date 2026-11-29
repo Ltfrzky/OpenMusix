@@ -80,6 +80,8 @@ export interface Snapshot {
 export interface Settings {
   port: number;
   hotkey: string;
+  nudgeEarlierHotkey: string;
+  nudgeLaterHotkey: string;
   mode: Mode;
   globalOffsetMs: number;
   trackOffsetsMs: Record<string, number>;

@@ -155,6 +155,8 @@ impl<'de> Deserialize<'de> for Styles {
 pub struct Settings {
     pub port: u16,
     pub hotkey: String,
+    pub nudge_earlier_hotkey: String,
+    pub nudge_later_hotkey: String,
     pub mode: Mode,
     pub global_offset_ms: i32,
     pub track_offsets_ms: HashMap<String, i32>,
@@ -174,6 +176,8 @@ impl Default for Settings {
         Self {
             port: DEFAULT_PORT,
             hotkey: "Ctrl+Alt+L".into(),
+            nudge_earlier_hotkey: String::new(),
+            nudge_later_hotkey: String::new(),
             mode: Mode::Focus,
             global_offset_ms: 0,
             track_offsets_ms: HashMap::new(),
@@ -303,5 +307,22 @@ mod tests {
     #[test] fn romanize_json_shape() {
         let v = serde_json::to_value(Romanize { enabled: true, display: RomanDisplay::Replace }).unwrap();
         assert_eq!(v, serde_json::json!({"enabled": true, "display": "replace"}));
+    }
+
+    #[test] fn nudge_hotkeys_default_disabled_and_persist() {
+        let defaults: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.nudge_earlier_hotkey, "");
+        assert_eq!(defaults.nudge_later_hotkey, "");
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        let st = SettingsStore::load(p.clone());
+        let saved = st.update(|s| {
+            s.nudge_earlier_hotkey = "Ctrl+Alt+F7".into();
+            s.nudge_later_hotkey = "Ctrl+Alt+F8".into();
+        }).unwrap();
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["nudgeEarlierHotkey"], "Ctrl+Alt+F7");
+        assert_eq!(json["nudgeLaterHotkey"], "Ctrl+Alt+F8");
+        assert_eq!(SettingsStore::load(p).get(), saved);
     }
 }

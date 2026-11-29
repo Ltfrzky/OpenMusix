@@ -75,8 +75,15 @@ pub fn run() {
             app.manage(ctx.clone());
 
             let s = ctx.settings.get();
-            if let Err(e) = shell::register_hotkey(&handle, None, &s.hotkey) {
-                tracing::warn!("hotkey {} unavailable: {e}", s.hotkey);
+            use shell::HotkeyAction;
+            for (key, action) in [
+                (&s.hotkey, HotkeyAction::ToggleMode),
+                (&s.nudge_earlier_hotkey, HotkeyAction::NudgeEarlier),
+                (&s.nudge_later_hotkey, HotkeyAction::NudgeLater),
+            ] {
+                if let Err(e) = shell::register_hotkey(&handle, None, key, action) {
+                    tracing::warn!("hotkey {key} unavailable: {e}");
+                }
             }
             shell::setup_tray(&handle)?;
             if s.floating_window {

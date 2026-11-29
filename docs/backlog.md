@@ -186,7 +186,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
   - Copy failure falls back to selecting the URL text.
   - Vitest: a rejected `nudge_track_offset` mock shows an error string, and a rejected clipboard shows the fallback.
 
-### F-3 · Global hotkeys for per-song timing nudges
+### F-3 · Done · Sprint 3 · Global hotkeys for per-song timing nudges
 - **Type:** Feature · **Priority:** P2 · **Effort:** M
 - **Rationale:** Streamers fix timing mid-song while in a game or OBS. Today only the layout toggle is a global shortcut (`src-tauri/src/shell.rs:60-70`). Nudging needs the panel (`OffsetControls.svelte`).
 - **Acceptance criteria:**

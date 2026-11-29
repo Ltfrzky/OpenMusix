@@ -15,7 +15,13 @@
   let portInput: HTMLInputElement | undefined = $state();
   let portNote: string | null = $state(null);
   let hotkeyError: string | null = $state(null);
-  let recording = $state(false);
+  type HotkeyField = "hotkey" | "nudgeEarlierHotkey" | "nudgeLaterHotkey";
+  const hotkeys: { field: HotkeyField; label: string }[] = [
+    { field: "hotkey", label: "Switch-layout hotkey" },
+    { field: "nudgeEarlierHotkey", label: "Nudge lyrics earlier (+100 ms)" },
+    { field: "nudgeLaterHotkey", label: "Nudge lyrics later (−100 ms)" },
+  ];
+  let recording = $state<HotkeyField | null>(null);
   let toast: string | null = $state(null);
 
   $effect(() => {
@@ -51,7 +57,7 @@
     if (!recording) return;
     e.preventDefault();
     if (e.key === "Escape") {
-      recording = false;
+      recording = null;
       return;
     }
     const key = keyName(e);
@@ -61,8 +67,9 @@
       hotkeyError = "Use at least one modifier (Ctrl, Alt, Shift).";
       return;
     }
-    recording = false;
-    hotkeyError = await onSave({ hotkey: [...mods, key].join("+") });
+    const field = recording;
+    recording = null;
+    hotkeyError = await onSave({ [field]: [...mods, key].join("+") });
   }
 
   async function run(fn: () => Promise<unknown>, done: string) {
@@ -87,13 +94,21 @@
       </div>
       <p class="hint">{portNote ?? "OBS and the Spotify redirect use this port. Default 7878."}</p>
     </div>
-    <div class="field">
-      <span class="lbl">Switch-layout hotkey</span>
-      <button class="btn recorder" class:recording onclick={() => { recording = true; hotkeyError = null; }} onkeydown={record} onblur={() => (recording = false)}>
-        {recording ? "Press a shortcut…" : settings.hotkey}
-      </button>
-      {#if hotkeyError}<p class="hint err">{hotkeyError}</p>{/if}
-    </div>
+    {#each hotkeys as h (h.field)}
+      <div class="field">
+        <span class="lbl">{h.label}</span>
+        <div class="inline">
+          <button class="btn recorder" class:recording={recording === h.field} aria-label={h.label} onclick={() => { recording = h.field; hotkeyError = null; }} onkeydown={record} onblur={() => (recording = null)}>
+            {recording === h.field ? "Press a shortcut…" : settings[h.field] || "Not set"}
+          </button>
+          {#if h.field !== "hotkey"}
+            <button class="btn" aria-label="Clear {h.label}" disabled={!settings[h.field]} onclick={async () => { hotkeyError = await onSave({ [h.field]: "" }); }}>Clear</button>
+          {/if}
+        </div>
+      </div>
+    {/each}
+    <p class="hint">Nudge hotkeys are off by default. Choose shortcuts that your games and streaming tools don't use.</p>
+    {#if hotkeyError}<p class="hint err" role="alert">{hotkeyError}</p>{/if}
     <label class="switch"><span>Hide the overlay when paused or nothing is playing</span><input type="checkbox" checked={settings.hideWhenIdle} onchange={(e) => onSave({ hideWhenIdle: e.currentTarget.checked })} /></label>
     <label class="switch"><span>Show plain lyrics when no synced version exists</span><input type="checkbox" checked={settings.showPlainLyrics} onchange={(e) => onSave({ showPlainLyrics: e.currentTarget.checked })} /></label>
   </section>

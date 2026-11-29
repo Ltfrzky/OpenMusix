@@ -81,6 +81,23 @@ fn apply_toggle(
     Ok(())
 }
 
+/// Restore the persisted binding if its replacement could not be registered.
+fn apply_hotkey(
+    store: &crate::settings::SettingsStore,
+    old: &str,
+    new: &str,
+    field: fn(&mut Settings) -> &mut String,
+    effect: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if old != new {
+        if let Err(e) = effect() {
+            store.update(|s| *field(s) = old.to_string()).map_err(err)?;
+            return Err(format!("Hotkey not available: {e}"));
+        }
+    }
+    Ok(())
+}
+
 type Ctx<'a> = State<'a, Arc<AppCtx>>;
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -115,13 +132,16 @@ pub async fn update_settings(app: AppHandle, ctx: Ctx<'_>, patch: serde_json::Va
     if new.romanize != old.romanize || new.show_plain_lyrics != old.show_plain_lyrics {
         ctx.refresh_roman();
     }
-    if new.hotkey != old.hotkey
-        && let Err(e) = shell::register_hotkey(&app, Some(&old.hotkey), &new.hotkey) {
-            // Keep the old, working hotkey and report the problem.
-            let _ = shell::register_hotkey(&app, None, &old.hotkey);
-            ctx.settings.update(|s| s.hotkey = old.hotkey.clone()).map_err(err)?;
-            return Err(format!("Hotkey not available: {e}"));
-        }
+    use shell::HotkeyAction;
+    type HotkeyField = fn(&mut Settings) -> &mut String;
+    let bindings: [(&str, &str, HotkeyField, HotkeyAction); 3] = [
+        (&old.hotkey, &new.hotkey, |s| &mut s.hotkey, HotkeyAction::ToggleMode),
+        (&old.nudge_earlier_hotkey, &new.nudge_earlier_hotkey, |s| &mut s.nudge_earlier_hotkey, HotkeyAction::NudgeEarlier),
+        (&old.nudge_later_hotkey, &new.nudge_later_hotkey, |s| &mut s.nudge_later_hotkey, HotkeyAction::NudgeLater),
+    ];
+    for (old, new, field, action) in bindings {
+        apply_hotkey(&ctx.settings, old, new, field, || shell::register_hotkey(&app, Some(old), new, action))?;
+    }
     apply_toggle(&ctx.settings, old.start_with_windows, new.start_with_windows, |s| &mut s.start_with_windows, || {
         let al = app.autolaunch();
         if new.start_with_windows { al.enable() } else { al.disable() }.map_err(err)
@@ -204,6 +224,10 @@ pub fn toggle_mode(ctx: Ctx<'_>) -> Result<Mode, String> {
 
 #[tauri::command]
 pub fn nudge_track_offset(ctx: Ctx<'_>, delta_ms: i32) -> Result<i32, String> {
+    nudge_track_offset_inner(&ctx, delta_ms)
+}
+
+pub fn nudge_track_offset_inner(ctx: &AppCtx, delta_ms: i32) -> Result<i32, String> {
     let Some(key) = ctx.hub.current().track_key else { return Ok(0) };
     let mut out = 0;
     ctx.settings.update(|s| out = apply_nudge(&mut s.track_offsets_ms, &key, delta_ms)).map_err(err)?;
@@ -323,6 +347,22 @@ mod tests {
         project_settings(&Settings::default(), &mut snap);
         assert_eq!(serde_json::to_value(&snap).unwrap()["lyricsHidden"], false);
         assert_eq!(snap.lyrics, lyrics);
+    }
+    #[test] fn failed_hotkey_restores_saved_binding_and_keeps_other_settings() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.json");
+        let store = crate::settings::SettingsStore::load(path.clone());
+        store.update(|s| {
+            s.nudge_earlier_hotkey = "Ctrl+Alt+F7".into();
+            s.nudge_later_hotkey = "Ctrl+Alt+F8".into();
+            s.global_offset_ms = 250;
+        }).unwrap();
+        let r = apply_hotkey(&store, "Ctrl+Alt+F6", "Ctrl+Alt+F7", |s| &mut s.nudge_earlier_hotkey, || Err("conflict".into()));
+        assert_eq!(r, Err("Hotkey not available: conflict".into()));
+        let saved = crate::settings::SettingsStore::load(path).get();
+        assert_eq!(saved.nudge_earlier_hotkey, "Ctrl+Alt+F6");
+        assert_eq!(saved.nudge_later_hotkey, "Ctrl+Alt+F8");
+        assert_eq!(saved.global_offset_ms, 250);
     }
     #[test] fn nudge_accumulates_and_clamps() {
         let mut m = HashMap::new();
