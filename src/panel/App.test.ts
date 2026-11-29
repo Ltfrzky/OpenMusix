@@ -168,6 +168,24 @@ test("mode changes are optimistic and roll back with a live snapshot", async () 
   expect(getByRole("alert").textContent).toBe("Mode unavailable");
 });
 
+test("successful mode replies preserve a newer server snapshot", async () => {
+  let resolve!: () => void;
+  vi.mocked(api.setMode).mockImplementationOnce(() => new Promise<void>((r) => { resolve = r; }));
+  const { getByRole } = render(App);
+  releaseListen();
+  await tick();
+  receiveSnapshot(liveSnapshot());
+  await tick();
+  await fireEvent.click(getByRole("radio", { name: /Focus/ }));
+  receiveSnapshot(liveSnapshot("focus"));
+  await tick();
+  receiveSnapshot(liveSnapshot("widget"));
+  await tick();
+  resolve();
+  await tick();
+  expect(getByRole("radio", { name: /Widget/ }).getAttribute("aria-checked")).toBe("true");
+});
+
 test("inline save errors appear once and do not follow users to Live", async () => {
   updateSettings.mockRejectedValueOnce("Port unavailable");
   const { getByRole, getByLabelText, getAllByText, queryByText } = render(App);

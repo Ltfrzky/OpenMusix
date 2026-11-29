@@ -95,7 +95,6 @@
     actionError = null;
     try {
       await api.setMode(m);
-      if (snapshot) snapshot = { ...snapshot, mode: m };
     } catch (e) {
       if (settings && settings.mode === m) settings = { ...settings, mode: old };
       actionError = String(e);
