@@ -184,3 +184,18 @@ test("paused preview stays visible and dimmed after the idle timeout", async () 
   await vi.advanceTimersByTimeAsync(6000);
   expect(container.querySelector(".om-root.preview.paused")).not.toBeNull();
 });
+
+test("pause correction immediately highlights the reported line without animation", async () => {
+  vi.useFakeTimers();
+  animationFrames();
+  const snapshot = snap({ status: "ready", result: { kind: "synced", value: [
+    { timeMs: 0, text: "First" }, { timeMs: 1000, text: "Second" },
+  ] } });
+  snapshot.nowPlaying!.positionMs = 1100;
+  const { container, rerender } = render(Overlay, { snapshot });
+  expect(container.querySelector(".om-line.current")?.textContent?.trim()).toBe("Second");
+  await rerender({ snapshot: { ...snapshot, nowPlaying: { ...snapshot.nowPlaying!, positionMs: 950, isPlaying: false } } });
+  expect(container.querySelector(".om-line.current")?.textContent?.trim()).toBe("First");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(container.querySelector(".om-line.current")?.textContent?.trim()).toBe("First");
+});

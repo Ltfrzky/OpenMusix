@@ -30,7 +30,7 @@ export class PlaybackClock {
     const prev = this.sample;
     const shown = prev ? this.target(now) + this.residual(now) : 0;
     this.sample = s;
-    if (!prev || prev.trackKey !== s.trackKey) {
+    if (!s.isPlaying || !prev || prev.trackKey !== s.trackKey) {
       this.correction = 0;
       return;
     }
