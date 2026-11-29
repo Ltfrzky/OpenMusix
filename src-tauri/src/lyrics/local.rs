@@ -5,19 +5,21 @@ use crate::normalize::{clean_artist, clean_title, match_key};
 use std::path::Path;
 
 /// Compare Windows-safe filenames, accepting omitted characters or underscore replacements.
-fn filename_key(s: &str) -> String {
-    let spaced: String = s.chars().map(|c| if r#"\/:*?"<>|_"#.contains(c) { ' ' } else { c }).collect();
-    match_key(&spaced)
+fn filename_keys(s: &str) -> [String; 2] {
+    let illegal = |c: char| r#"\/:*?"<>|_"#.contains(c);
+    let removed: String = s.chars().filter(|&c| !illegal(c)).collect();
+    let spaced: String = s.chars().map(|c| if illegal(c) { ' ' } else { c }).collect();
+    [match_key(&removed), match_key(&spaced)]
 }
 
-fn filename_matches(key: &str, wanted: &str) -> bool {
-    key == wanted || key.replace(' ', "") == wanted.replace(' ', "")
+fn filename_matches(keys: &[String; 2], wanted: &[String; 2]) -> bool {
+    keys.iter().any(|key| wanted.contains(key))
 }
 
 /// Look for an override file whose stem `Artist - Title` matches the track.
 pub fn find_local(dir: &Path, t: &Track) -> Option<LyricsResult> {
-    let want_artist = filename_key(&clean_artist(&t.artist));
-    let want_title = filename_key(&clean_title(&t.title, &t.artist));
+    let want_artist = filename_keys(&clean_artist(&t.artist));
+    let want_title = filename_keys(&clean_title(&t.title, &t.artist));
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let p = entry.path();
         if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lrc")) {
@@ -25,7 +27,7 @@ pub fn find_local(dir: &Path, t: &Track) -> Option<LyricsResult> {
         }
         let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
         let Some((a, ti)) = stem.split_once(" - ") else { continue };
-        if !filename_matches(&filename_key(&clean_artist(a)), &want_artist) || !filename_matches(&filename_key(&clean_title(ti, a)), &want_title) {
+        if !filename_matches(&filename_keys(&clean_artist(a)), &want_artist) || !filename_matches(&filename_keys(&clean_title(ti, a)), &want_title) {
             continue;
         }
         let bytes = std::fs::read(&p).ok()?;
@@ -66,6 +68,21 @@ mod tests {
             std::fs::write(d.path().join(file), "[00:01.00]hi").unwrap();
             assert!(matches!(find_local(d.path(), &t(title, artist)), Some(LyricsResult::Synced(_))), "{file}");
         }
+    }
+    #[test] fn filenames_preserve_real_word_boundaries() {
+        for (file, title, artist) in [
+            ("Artist - Some Body.lrc", "Somebody", "Artist"),
+            ("Lady Gaga - Song.lrc", "Song", "LadyGaga"),
+            ("Artist - Some Day.lrc", "Someday", "Artist"),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(d.path().join(file), "[00:01.00]wrong").unwrap();
+            assert!(find_local(d.path(), &t(title, artist)).is_none(), "{file}");
+        }
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("Artist - Some Day.lrc"), "wrong").unwrap();
+        std::fs::write(d.path().join("Artist - Someday.lrc"), "right").unwrap();
+        assert_eq!(find_local(d.path(), &t("Someday", "Artist")), Some(LyricsResult::PlainOnly("right".into())));
     }
     #[test] fn untimed_file_is_plain() {
         let d = tempfile::tempdir().unwrap();
