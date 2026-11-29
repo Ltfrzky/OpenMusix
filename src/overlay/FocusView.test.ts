@@ -69,10 +69,11 @@ test("font readiness remeasures and does nothing after destroy", async () => {
   ready();
   await tick();
   centered(column, line);
-  const transform = column.style.transform;
+  const offsetTop = vi.fn(() => 500);
+  Object.defineProperty(line, "offsetTop", { configurable: true, get: offsetTop });
   unmount();
-  geometry(line, 500, 100);
+  offsetTop.mockClear();
   resize();
   await tick();
-  expect(column.style.transform).toBe(transform);
+  expect(offsetTop).not.toHaveBeenCalled();
 });
