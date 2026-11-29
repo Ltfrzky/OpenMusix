@@ -17,7 +17,7 @@ beforeEach(() => {
   disconnect.mockClear();
   observe.mockClear();
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); Reflect.deleteProperty(document, "fonts"); vi.unstubAllGlobals(); });
 
 const props = {
   lines: [{ timeMs: 0, text: "First" }, { timeMs: 1000, text: "Active" }],
@@ -69,6 +69,10 @@ test("font readiness remeasures and does nothing after destroy", async () => {
   ready();
   await tick();
   centered(column, line);
+  const transform = column.style.transform;
   unmount();
+  geometry(line, 500, 100);
   resize();
+  await tick();
+  expect(column.style.transform).toBe(transform);
 });
