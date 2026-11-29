@@ -39,7 +39,7 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
 - **Acceptance criteria:**
   - Entering `80` and pressing Apply saves the port; the server restarts on 80 and the TikTok URL shows `http://localtest.me/overlay`.
   - Other ports from 1 to 1023 are either accepted with a warning about admin/root rights or rejected with a message that names 80 as the exception. Pick one and test it.
-  - A bind failure with `ErrorKind::PermissionDenied` produces a distinct status (e.g. `ServerStatus::PermissionDenied { port }`, or `Failed` with a clear message). The banner says the port needs elevated rights or is reserved by the OS, not that another program is using it.
+  - A bind failure with `ErrorKind::PermissionDenied` produces a distinct status (e.g. `ServerStatus::PermissionDenied { port }`, or `Failed` with a clear message). The banner says the port needs elevated rights, is reserved by the OS, or is held exclusively by another program.
   - Vitest: `applyPort` accepts 80 and rejects 0 / 70000. Cargo: status mapping unit test.
 
 ### B-2 · Done · Overlay connects to the wrong port when opened via `localtest.me` / `localhost` — **Sprint 1**
