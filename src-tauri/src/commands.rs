@@ -72,7 +72,8 @@ fn apply_toggle(
     field: fn(&mut Settings) -> &mut bool,
     effect: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    if old != new {
+    // Showing an enabled window must also restore it if it was hidden.
+    if old != new || new {
         if let Err(e) = effect() {
             store.update(|s| *field(s) = old).map_err(err)?;
             return Err(e);
@@ -96,6 +97,11 @@ fn apply_hotkey(
         }
     }
     Ok(())
+}
+
+fn collect_effect_errors(effects: impl IntoIterator<Item = Result<(), String>>) -> Result<(), String> {
+    let errors: Vec<_> = effects.into_iter().filter_map(Result::err).collect();
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
 }
 
 type Ctx<'a> = State<'a, Arc<AppCtx>>;
@@ -139,24 +145,34 @@ pub async fn update_settings(app: AppHandle, ctx: Ctx<'_>, patch: serde_json::Va
         (&old.nudge_earlier_hotkey, &new.nudge_earlier_hotkey, |s| &mut s.nudge_earlier_hotkey, HotkeyAction::NudgeEarlier),
         (&old.nudge_later_hotkey, &new.nudge_later_hotkey, |s| &mut s.nudge_later_hotkey, HotkeyAction::NudgeLater),
     ];
+    let mut effects = Vec::new();
     for (old, new, field, action) in bindings {
-        apply_hotkey(&ctx.settings, old, new, field, || shell::register_hotkey(&app, Some(old), new, action))?;
+        effects.push(apply_hotkey(&ctx.settings, old, new, field, || shell::register_hotkey(&app, Some(old), new, action)));
     }
-    apply_toggle(&ctx.settings, old.start_with_windows, new.start_with_windows, |s| &mut s.start_with_windows, || {
-        let al = app.autolaunch();
-        if new.start_with_windows { al.enable() } else { al.disable() }.map_err(err)
-    })?;
-    apply_toggle(&ctx.settings, old.floating_window, new.floating_window, |s| &mut s.floating_window, || {
-        shell::floating_window(&app, new.floating_window, new.port).map_err(err)
-    })?;
+    if new.start_with_windows != old.start_with_windows {
+        effects.push(apply_toggle(&ctx.settings, old.start_with_windows, new.start_with_windows, |s| &mut s.start_with_windows, || {
+            let al = app.autolaunch();
+            if new.start_with_windows { al.enable() } else { al.disable() }.map_err(err)
+        }));
+    }
+    if new.floating_window != old.floating_window {
+        effects.push(apply_toggle(&ctx.settings, old.floating_window, new.floating_window, |s| &mut s.floating_window, || {
+            shell::floating_window(&app, new.floating_window, new.port).map_err(err)
+        }));
+    }
     if new.port != old.port {
-        ctx.restart_server(&app).await;
-        if new.floating_window {
-            let _ = shell::floating_window(&app, false, new.port);
-            let _ = shell::floating_window(&app, true, new.port);
+        effects.push(match ctx.restart_server(&app).await {
+            ServerStatus::Running { .. } => Ok(()),
+            ServerStatus::PortInUse { port } => Err(format!("Port {port} is already in use.")),
+            ServerStatus::Failed { message, .. } => Err(message),
+        });
+        if ctx.settings.get().floating_window {
+            effects.push(shell::floating_window(&app, false, new.port).map_err(err));
+            effects.push(shell::floating_window(&app, true, new.port).map_err(err));
         }
     }
-    Ok(new)
+    collect_effect_errors(effects)?;
+    Ok(ctx.settings.get())
 }
 
 #[tauri::command]
@@ -310,6 +326,30 @@ pub fn show_main(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn effects_all_run_and_report_each_failure() {
+        let mut calls = Vec::new();
+        let effects = [Err("autostart failed".to_string()), Ok(()), Err("port failed".to_string())]
+            .into_iter().enumerate().map(|(i, result)| { calls.push(i); result });
+        assert_eq!(collect_effect_errors(effects), Err("autostart failed; port failed".into()));
+        assert_eq!(calls, [0, 1, 2]);
+        assert_eq!(collect_effect_errors([Ok(())]), Ok(()));
+    }
+
+    #[test] fn showing_an_enabled_floating_window_runs_the_effect_and_reports_failure() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.json");
+        let store = crate::settings::SettingsStore::load(path.clone());
+        store.update(|s| s.floating_window = true).unwrap();
+        let mut called = false;
+        let result = apply_toggle(&store, true, true, |s| &mut s.floating_window, || {
+            called = true;
+            Err("cannot show".into())
+        });
+        assert!(called);
+        assert_eq!(result, Err("cannot show".into()));
+        assert!(crate::settings::SettingsStore::load(path).get().floating_window);
+    }
+
     #[test] fn failed_toggles_restore_persisted_value() {
         for field in [
             (|s: &mut Settings| &mut s.start_with_windows) as fn(&mut Settings) -> &mut bool,
