@@ -93,8 +93,11 @@
     pendingMode = m;
     if (settings) settings = { ...settings, mode: m };
     actionError = null;
+    const before = snapshot;
     try {
       await api.setMode(m);
+      // The hub's new snapshot arrives separately; bridge the gap unless a newer one already landed.
+      if (snapshot && snapshot === before) snapshot = { ...snapshot, mode: m };
     } catch (e) {
       if (settings && settings.mode === m) settings = { ...settings, mode: old };
       actionError = String(e);

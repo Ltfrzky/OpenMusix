@@ -186,6 +186,20 @@ test("successful mode replies preserve a newer server snapshot", async () => {
   expect(getByRole("radio", { name: /Widget/ }).getAttribute("aria-checked")).toBe("true");
 });
 
+test("successful mode change does not flicker back before the server snapshot arrives", async () => {
+  let resolve!: () => void;
+  vi.mocked(api.setMode).mockImplementationOnce(() => new Promise<void>((r) => { resolve = r; }));
+  const { getByRole } = render(App);
+  releaseListen();
+  await tick();
+  receiveSnapshot(liveSnapshot());
+  await tick();
+  await fireEvent.click(getByRole("radio", { name: /Focus/ }));
+  resolve();
+  await tick();
+  expect(getByRole("radio", { name: /Focus/ }).getAttribute("aria-checked")).toBe("true");
+});
+
 test("inline save errors appear once and do not follow users to Live", async () => {
   updateSettings.mockRejectedValueOnce("Port unavailable");
   const { getByRole, getByLabelText, getAllByText, queryByText } = render(App);
