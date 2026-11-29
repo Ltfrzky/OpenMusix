@@ -108,3 +108,20 @@ test("missing pack hint hidden when romanization is off", () => {
   const { queryByText } = render(NowPlayingCard, { snapshot: snap({ romanMissing: ["ja"], romanize: { enabled: false, display: "below" } }), artBase: "" });
   expect(queryByText(/Install the Japanese pack/)).toBeNull();
 });
+
+
+test("cancel failures appear inline", async () => {
+  packs[0] = { ...packs[0], state: "installing", pct: 62 };
+  cancelPackInstall.mockRejectedValueOnce("Cancel unavailable");
+  const { getByText, findByText } = render(RomanizationSection, { settings, onSave: vi.fn(async () => null) });
+  await tick();
+  await fireEvent.click(getByText("Cancel"));
+  expect(await findByText("Cancel unavailable")).toBeTruthy();
+});
+
+
+test("romanization save failures appear inline", async () => {
+  const { getByLabelText, findByRole } = render(RomanizationSection, { settings, onSave: vi.fn(async () => "Save unavailable") });
+  await fireEvent.click(getByLabelText("Romanize Chinese, Japanese and Korean lyrics"));
+  expect((await findByRole("alert")).textContent).toBe("Save unavailable");
+});

@@ -23,6 +23,10 @@
   ];
   let recording = $state<HotkeyField | null>(null);
   let toast: string | null = $state(null);
+  let saveError: string | null = $state(null);
+  async function saveToggle(patch: Partial<Settings>) {
+    saveError = await onSave(patch);
+  }
 
   $effect(() => {
     portDraft = settings.port;
@@ -84,6 +88,7 @@
 </script>
 
 <div class="settings">
+  {#if saveError}<p class="hint err" role="alert">{saveError}</p>{/if}
   <section class="card">
     <header><h2>Overlay</h2></header>
     <div class="field">
@@ -109,16 +114,16 @@
     {/each}
     <p class="hint">Nudge hotkeys are off by default. Choose shortcuts that your games and streaming tools don't use.</p>
     {#if hotkeyError}<p class="hint err" role="alert">{hotkeyError}</p>{/if}
-    <label class="switch"><span>Hide the overlay when paused or nothing is playing</span><input type="checkbox" checked={settings.hideWhenIdle} onchange={(e) => onSave({ hideWhenIdle: e.currentTarget.checked })} /></label>
-    <label class="switch"><span>Show plain lyrics when no synced version exists</span><input type="checkbox" checked={settings.showPlainLyrics} onchange={(e) => onSave({ showPlainLyrics: e.currentTarget.checked })} /></label>
+    <label class="switch"><span>Hide the overlay when paused or nothing is playing</span><input type="checkbox" checked={settings.hideWhenIdle} onchange={(e) => saveToggle({ hideWhenIdle: e.currentTarget.checked })} /></label>
+    <label class="switch"><span>Show plain lyrics when no synced version exists</span><input type="checkbox" checked={settings.showPlainLyrics} onchange={(e) => saveToggle({ showPlainLyrics: e.currentTarget.checked })} /></label>
   </section>
 
   <RomanizationSection {settings} {onSave} />
 
   <section class="card">
     <header><h2>App</h2></header>
-    <label class="switch"><span>Start at login</span><input type="checkbox" checked={settings.startWithWindows} onchange={(e) => onSave({ startWithWindows: e.currentTarget.checked })} /></label>
-    <label class="switch"><span>Closing the window keeps OpenMusix in the tray</span><input type="checkbox" checked={settings.minimizeToTray} onchange={(e) => onSave({ minimizeToTray: e.currentTarget.checked })} /></label>
+    <label class="switch"><span>Start at login</span><input type="checkbox" checked={settings.startWithWindows} onchange={(e) => saveToggle({ startWithWindows: e.currentTarget.checked })} /></label>
+    <label class="switch"><span>Closing the window keeps OpenMusix in the tray</span><input type="checkbox" checked={settings.minimizeToTray} onchange={(e) => saveToggle({ minimizeToTray: e.currentTarget.checked })} /></label>
   </section>
 
   <section class="card">

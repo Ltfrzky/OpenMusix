@@ -20,18 +20,23 @@ vi.mock("./api", () => ({
     getSettings: vi.fn(async () => { order.push("getSettings"); return settings; }),
     serverStatus: vi.fn(async () => { order.push("serverStatus"); return { state: "running", port: 7878 }; }),
     systemFonts: vi.fn(async () => []),
+    spotifyStatus: vi.fn(async () => ({ connected: false })),
+    listPacks: vi.fn(async () => []),
     updateSettings: (p: object) => updateSettings(p),
     setMode: vi.fn(async () => {}),
   },
   onSnapshot: vi.fn((cb: (s: Snapshot) => void) => { receiveSnapshot = cb; return new Promise<() => void>((r) => { releaseListen = () => { order.push("listening"); r(() => {}); }; }); }),
   onServerStatus: vi.fn(async () => () => {}),
+  onSpotifyStatus: vi.fn(async () => () => {}),
+  onPackProgress: vi.fn(async () => () => {}),
+  onPacksChanged: vi.fn(async () => () => {}),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => 0) }));
 (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
 import App from "./App.svelte";
 import { api } from "./api";
 
-beforeEach(() => { order.length = 0; updateSettings.mockClear(); });
+beforeEach(() => { order.length = 0; updateSettings.mockReset().mockImplementation(async (patch: object) => ({ ...settings, ...patch })); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 
@@ -133,4 +138,70 @@ test("style tabs preview and edit independently of the live layout", async () =>
   expect(updateSettings).toHaveBeenLastCalledWith({ styles: { focus: settings.styles.focus, widget: { ...settings.styles.widget, fontSizePx: 36, preset: "custom" } } });
   expect(api.setMode).not.toHaveBeenCalled();
   expect(getByRole("radio", { name: /Focus/ }).getAttribute("aria-checked")).toBe("true");
+});
+
+
+function liveSnapshot(mode: "focus" | "widget" = "widget"): Snapshot {
+  return {
+    nowPlaying: null, trackKey: null, mode, styles: settings.styles,
+    lyrics: { status: "loading" }, globalOffsetMs: 0, trackOffsetMs: 0,
+    lyricsHidden: false, showPlainLyrics: false, hideWhenIdle: false,
+    romanize: { enabled: false, display: "below" }, roman: null, romanMissing: [],
+  };
+}
+
+test("mode changes are optimistic and roll back with a live snapshot", async () => {
+  let reject!: (error: string) => void;
+  vi.mocked(api.setMode).mockImplementationOnce(() => new Promise((_, r) => { reject = r; }));
+  const { getByRole } = render(App);
+  releaseListen();
+  await tick();
+  receiveSnapshot(liveSnapshot());
+  await tick();
+  await fireEvent.click(getByRole("radio", { name: /Focus/ }));
+  expect(getByRole("radio", { name: /Focus/ }).getAttribute("aria-checked")).toBe("true");
+  reject("Mode unavailable");
+  await tick();
+  expect(getByRole("radio", { name: /Widget/ }).getAttribute("aria-checked")).toBe("true");
+  expect(getByRole("alert").textContent).toBe("Mode unavailable");
+});
+
+test("inline save errors appear once and do not follow users to Live", async () => {
+  updateSettings.mockRejectedValueOnce("Port unavailable");
+  const { getByRole, getByLabelText, getAllByText, queryByText } = render(App);
+  releaseListen();
+  await tick();
+  await fireEvent.click(getByRole("button", { name: "settingsSettings" }));
+  await fireEvent.input(getByLabelText("Local port"), { target: { value: "9000" } });
+  await fireEvent.click(getByRole("button", { name: "Apply" }));
+  await tick();
+  expect(getAllByText("Port unavailable")).toHaveLength(1);
+  await fireEvent.click(getByRole("button", { name: "sensorsLive" }));
+  expect(queryByText("Port unavailable")).toBeNull();
+});
+
+test.each(["floating", "debounce"])("ignored %s save errors reach the global banner", async (path) => {
+  vi.useFakeTimers();
+  updateSettings.mockRejectedValueOnce("Save unavailable");
+  const { getByRole, container } = render(App);
+  releaseListen();
+  await vi.advanceTimersByTimeAsync(10);
+  if (path === "floating") await fireEvent.click(getByRole("button", { name: /Show read-along/ }));
+  else await fireEvent.input(container.querySelector("#global")!, { target: { value: "500" } });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(getByRole("alert").textContent).toBe("Save unavailable");
+});
+
+
+test("settings toggle failures remain inline", async () => {
+  updateSettings.mockRejectedValueOnce("Autostart unavailable");
+  const { getByRole, getByLabelText, getAllByText, queryByText } = render(App);
+  releaseListen();
+  await tick();
+  await fireEvent.click(getByRole("button", { name: "settingsSettings" }));
+  await fireEvent.click(getByLabelText("Start at login"));
+  await tick();
+  expect(getAllByText("Autostart unavailable")).toHaveLength(1);
+  await fireEvent.click(getByRole("button", { name: "sensorsLive" }));
+  expect(queryByText("Autostart unavailable")).toBeNull();
 });

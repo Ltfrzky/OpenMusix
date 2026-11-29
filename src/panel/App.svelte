@@ -21,7 +21,8 @@
   let actionError: string | null = $state(null);
 
   const port = $derived(settings?.port ?? 7878);
-  const mode: Mode = $derived(snapshot?.mode ?? settings?.mode ?? "focus");
+  let pendingMode = $state<Mode | null>(null);
+  const mode: Mode = $derived(pendingMode ?? snapshot?.mode ?? settings?.mode ?? "focus");
   const styleMode = $derived(editorMode ?? mode);
   const artBase = $derived(`http://127.0.0.1:${port}`);
 
@@ -58,19 +59,22 @@
     if (!settings) return null;
     edit(patch);
     const sent = revision;
-    actionError = null;
     try {
       accept(await api.updateSettings(patch), sent);
       return null;
     } catch (e) {
-      actionError = String(e);
+      let error = String(e);
       try {
         accept(await api.getSettings(), sent);
       } catch (reloadError) {
-        actionError += ` (Could not reload settings: ${String(reloadError)})`;
+        error += ` (Could not reload settings: ${String(reloadError)})`;
       }
-      return actionError;
+      return error;
     }
+  }
+  async function saveWithBanner(patch: Partial<Settings>) {
+    actionError = null;
+    actionError = await save(patch);
   }
   function saveSoon(patch: Partial<Settings>) {
     if (!settings) return;
@@ -80,19 +84,23 @@
     timer = setTimeout(() => {
       const p = pending;
       pending = {};
-      save(p);
+      saveWithBanner(p);
     }, 150);
   }
 
   async function setMode(m: Mode) {
-    const old = settings?.mode;
+    const old = mode;
+    pendingMode = m;
     if (settings) settings = { ...settings, mode: m };
     actionError = null;
     try {
       await api.setMode(m);
+      if (snapshot) snapshot = { ...snapshot, mode: m };
     } catch (e) {
-      if (settings && settings.mode === m && old) settings = { ...settings, mode: old };
+      if (settings && settings.mode === m) settings = { ...settings, mode: old };
       actionError = String(e);
+    } finally {
+      pendingMode = null;
     }
   }
   async function retryServer() {
@@ -153,7 +161,7 @@
                 class:tally={settings.floatingWindow}
                 aria-pressed={settings.floatingWindow}
                 title="Always-on-top lyrics window you can drag anywhere"
-                onclick={() => save({ floatingWindow: !settings!.floatingWindow })}
+                onclick={() => saveWithBanner({ floatingWindow: !settings!.floatingWindow })}
               >
                 <span class="icon">picture_in_picture</span>
                 {settings.floatingWindow ? "Hide read-along" : "Show read-along"}
