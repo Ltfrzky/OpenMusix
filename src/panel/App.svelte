@@ -178,7 +178,7 @@
             hasTrack={!!snapshot?.trackKey}
             onGlobal={(ms) => saveSoon({ globalOffsetMs: ms })}
           />
-          <StyleEditor mode={styleMode} style={settings.styles[styleMode]} onModeChange={(m) => (editorMode = m)} onChange={(s) => setStyle(styleMode, s)} />
+          <StyleEditor mode={styleMode} liveMode={mode} style={settings.styles[styleMode]} onModeChange={(m) => (editorMode = m)} onChange={(s) => setStyle(styleMode, s)} />
         </aside>
       </div>
     {:else}

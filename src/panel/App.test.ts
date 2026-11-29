@@ -117,9 +117,10 @@ test("hide toggle saves only hidden track keys and can restore the song", async 
 test("style tabs preview and edit independently of the live layout", async () => {
   vi.useFakeTimers();
   vi.mocked(api.setMode).mockClear();
-  const { getByRole, container } = render(App);
+  const { getByRole, getByText, container } = render(App);
   releaseListen();
   await vi.advanceTimersByTimeAsync(10);
+  expect(getByText("Changes apply to the live overlay right away.")).toBeTruthy();
   expect(getByRole("tab", { name: "Widget" }).getAttribute("aria-selected")).toBe("true");
   await fireEvent.click(getByRole("tab", { name: "Focus" }));
   expect(container.querySelector(".monitor .source.focus")).toBeTruthy();
@@ -133,6 +134,7 @@ test("style tabs preview and edit independently of the live layout", async () =>
   await vi.advanceTimersByTimeAsync(0);
   await fireEvent.click(getByRole("tab", { name: "Widget" }));
   expect(container.querySelector(".monitor .source.widget")).toBeTruthy();
+  expect(getByText("Applies to Widget sources; the live layout is Focus.")).toBeTruthy();
   await fireEvent.input(getByRole("heading", { name: "Look · Widget" }).closest("section")!.querySelector("input[type=range]")!, { target: { value: "36" } });
   await vi.advanceTimersByTimeAsync(150);
   expect(updateSettings).toHaveBeenLastCalledWith({ styles: { focus: settings.styles.focus, widget: { ...settings.styles.widget, fontSizePx: 36, preset: "custom" } } });
