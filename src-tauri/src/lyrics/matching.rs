@@ -46,7 +46,9 @@ fn artist_key(artist: &str) -> String {
     match_key(&clean_artist(artist))
 }
 
-/// Compare individual artists, allowing containment only at whole-word boundaries.
+/// Same artist: a shared credited name, or one whole artist string inside the other at
+/// whole-word boundaries. Split-off fragments must match exactly, so "the machine" from
+/// "Florence and the Machine" never matches "Rage Against the Machine".
 fn artists_overlap(qa: &str, ra: &str) -> bool {
     fn names(key: &str) -> impl Iterator<Item = &str> {
         key.split([',', '&', ';'])
@@ -63,7 +65,11 @@ fn artists_overlap(qa: &str, ra: &str) -> bool {
                 && !haystack[start + needle.len()..].chars().next().is_some_and(is_word)
         })
     }
-    names(qa).any(|q| names(ra).any(|r| q == r || contains_word(q, r) || contains_word(r, q)))
+    let (qa, ra) = (qa.trim(), ra.trim());
+    if names(qa).next().is_none() || names(ra).next().is_none() {
+        return false;
+    }
+    contains_word(qa, ra) || contains_word(ra, qa) || names(qa).any(|q| names(ra).any(|r| q == r))
 }
 
 /// True when `r` may be shown for `q`. See the plan's Task 4 guard rules.
@@ -183,6 +189,17 @@ pub(crate) mod tests {
                     assert!(passes_guard(&trk("Song", query, Some(200_000)),
                         &rec("Song", record, 200.0), from_search), "{query} / {record}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn split_fragments_of_band_names_do_not_match_other_bands() {
+        for (query, record) in [("Florence and the Machine", "Rage Against the Machine"),
+            ("Of Monsters and Men", "Men I Trust"), ("Simon & Garfunkel", "Simon Says")] {
+            for (query, record) in [(query, record), (record, query)] {
+                assert!(!passes_guard(&trk("Song", query, Some(200_000)),
+                    &rec("Song", record, 200.0), true), "{query} / {record}");
             }
         }
     }
