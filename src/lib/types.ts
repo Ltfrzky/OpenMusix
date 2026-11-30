@@ -87,6 +87,7 @@ export interface Snapshot {
 }
 
 export interface Settings {
+  apiToken: string;
   port: number;
   hotkey: string;
   nudgeEarlierHotkey: string;

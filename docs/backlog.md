@@ -552,7 +552,7 @@ Planned 2026-11-30 from a review of similar projects (obs-spotify-lyrics, LyricD
   - Cargo tests: default is empty; round trip; an oversized value is truncated or rejected and the other style fields survive (the I-10 pattern).
   - README: a "Custom CSS" section listing the stable class names and variables, with one example.
 
-### F-9 · Sprint 8 · Public, documented WebSocket API — **RISKY** (HTTP / WebSocket surface)
+### F-9 · Done · Sprint 8 · Public, documented WebSocket API — **RISKY** (HTTP / WebSocket surface)
 - **Type:** Feature · **Priority:** P2 · **Effort:** L · **Risk:** RISKY: a new compatibility promise and a wider local network surface
 - **Seen in:** obs-spotify-lyrics (`WebSocket.md`), LyricDisplay (AsyncAPI spec).
 - **Rationale:** `/ws` (`src-tauri/src/server.rs:193`) pushes the full internal `Snapshot` as `{type:"snapshot", data}` on every change. Non-browser clients (no `Origin`) can already connect (`origin_allowed`, `server.rs:80`), but the format is undocumented, carries internal fields (styles, romanization, offsets), and can change at any time. Browser pages from other origins, such as a streamer's own overlay HTML or a Stream Deck or Streamer.bot web widget, are rejected. Tool builders are left with polling `/nowplaying.txt` and `/currentline.txt`, which lag behind line changes.

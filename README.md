@@ -164,3 +164,7 @@ npm run tauri dev
 - While the dev app is running, `http://localhost:1420/dev/panel-preview.html` renders the control panel in a normal browser with mocked IPC, which is handy for UI work.
 
 Design spec and implementation plan: [`docs/superpowers`](docs/superpowers).
+
+## WebSocket API
+
+The read-only [`/api/v1/ws` API](docs/websocket-api.md) sends track, playback, lyrics (including optional word timings), and server-timed line events. Copy its token URL or regenerate the token in Settings or the OBS URL panel. Browser clients require the per-install token; clients without an Origin need none. `/ws` remains internal.

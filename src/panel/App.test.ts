@@ -9,6 +9,7 @@ let releaseListen: () => void = () => {};
 let receiveSnapshot: (s: Snapshot) => void;
 let receiveServerStatus: (s: ServerStatus) => void;
 const settings = {
+  apiToken: "a".repeat(64),
   port: 7878, hotkey: "Ctrl+Alt+L", nudgeEarlierHotkey: "", nudgeLaterHotkey: "", mode: "widget", globalOffsetMs: 0, trackOffsetsMs: { "a|b": 300 }, hiddenTracks: ["other|song"],
   styles: { focus: PRESETS.spotlight, widget: PRESETS.glass }, showPlainLyrics: false, hideWhenIdle: false,
   startWithWindows: false, minimizeToTray: true, floatingWindow: false, spotifyClientId: null,

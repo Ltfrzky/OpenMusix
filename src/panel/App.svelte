@@ -231,7 +231,7 @@
             </div>
           </div>
           <Monitor {snapshot} mode={styleMode} {artBase} />
-          <ObsUrl {port} />
+          <ObsUrl {port} apiToken={settings.apiToken} onSave={save} />
         </div>
         <aside class="controls">
           <OffsetControls
