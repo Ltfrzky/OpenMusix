@@ -6,6 +6,22 @@ use std::sync::RwLock;
 
 pub const MAX_CUSTOM_CSS_BYTES: usize = 32 * 1024;
 
+/// 256 random bits from the operating system; never include this value in logs.
+pub fn new_api_token() -> String {
+    use rand::TryRngCore;
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.try_fill_bytes(&mut bytes).expect("OS random source unavailable");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn deserialize_api_token<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let token = String::deserialize(d)?;
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(serde::de::Error::custom("invalid API token"));
+    }
+    Ok(token)
+}
+
 pub const DEFAULT_PORT: u16 = 7878;
 pub const OFFSET_LIMIT_MS: i32 = 2000;
 
@@ -180,9 +196,11 @@ impl<'de> Deserialize<'de> for Styles {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    #[serde(deserialize_with = "deserialize_api_token")]
+    pub api_token: String,
     pub port: u16,
     pub hotkey: String,
     pub nudge_earlier_hotkey: String,
@@ -206,9 +224,18 @@ pub struct Settings {
     pub romanize: Romanize,
 }
 
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut value = serde_json::to_value(self).map_err(|_| std::fmt::Error)?;
+        value["apiToken"] = serde_json::Value::String("[REDACTED]".into());
+        f.debug_tuple("Settings").field(&value).finish()
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            api_token: new_api_token(),
             port: DEFAULT_PORT,
             hotkey: "Ctrl+Alt+L".into(),
             nudge_earlier_hotkey: String::new(),
@@ -339,7 +366,9 @@ pub struct SettingsStore {
 impl SettingsStore {
     /// Never fails: a missing file gives defaults; a corrupt one is copied to `.bak` first.
     pub fn load(path: PathBuf) -> Self {
-        let mut rewrite = false;
+        let mut rewrite = std::fs::read(&path).ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .is_none_or(|v| v.get("apiToken").is_none());
         let mut settings = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
                 Ok(s) => s,
@@ -423,7 +452,7 @@ mod tests {
     }
     #[test] fn clean_upgrade_does_not_migrate_new_literal_closers_after_save() {
         let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
-        let bytes = br#"{ "trackKeysMigrated": true }"#;
+        let bytes = br#"{ "apiToken":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "trackKeysMigrated": true }"#;
         std::fs::write(&p, bytes).unwrap();
         let store = SettingsStore::load(p.clone());
         assert_eq!(std::fs::read(&p).unwrap(), bytes);
@@ -440,7 +469,7 @@ mod tests {
     #[test] fn fresh_settings_need_no_nested_bracket_key_migration() {
         let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
         let store = SettingsStore::load(p.clone());
-        assert!(!p.exists());
+        assert!(p.exists()); // The per-install API token is persisted on first load.
         let saved = store.update(|s| {
             s.track_offsets_ms.insert("literal|song )".into(), 100);
             s.hidden_tracks.push("literal|song )".into());
@@ -448,6 +477,27 @@ mod tests {
         let bytes = std::fs::read(&p).unwrap();
         assert_eq!(SettingsStore::load(p.clone()).get(), saved);
         assert_eq!(std::fs::read(p).unwrap(), bytes);
+    }
+
+    #[test] fn api_token_persists_salvages_and_rotates_without_losing_fields() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        let store = SettingsStore::load(p.clone());
+        let first = store.get();
+        assert_eq!(first.api_token.len(), 64);
+        assert_eq!(SettingsStore::load(p.clone()).get(), first);
+        assert!(!format!("{first:?}").contains(&first.api_token));
+        let rotated = store.update(|s| s.api_token = new_api_token()).unwrap();
+        assert_ne!(rotated.api_token, first.api_token);
+        assert_eq!(SettingsStore::load(p.clone()).get(), rotated);
+        for bad in [serde_json::json!(42), serde_json::json!("short"), serde_json::Value::Null] {
+            std::fs::write(&p, serde_json::to_vec(&serde_json::json!({"apiToken":bad,"port":9000})).unwrap()).unwrap();
+            let recovered = SettingsStore::load(p.clone()).get();
+            assert_eq!(recovered.port, 9000);
+            assert_eq!(recovered.api_token.len(), 64);
+            assert_eq!(SettingsStore::load(p.clone()).get(), recovered);
+        }
+        std::fs::write(&p, serde_json::to_vec(&serde_json::json!({"apiToken":first.api_token,"port":"bad"})).unwrap()).unwrap();
+        assert_eq!(SettingsStore::load(p).get().api_token, first.api_token);
     }
 
     #[test] fn missing_file_gives_defaults() {
@@ -575,7 +625,7 @@ mod tests {
     }
     #[test] fn valid_current_file_is_not_rewritten_but_migration_is_marked_in_memory() {
         let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
-        let bytes = br#"{ "trackKeysMigrated": true, "port": 9000, "trackOffsetsMs": {"artist|song":123}, "hiddenTracks":["artist|song"], "romanize":{"enabled":true} }"#;
+        let bytes = br#"{ "apiToken":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "trackKeysMigrated": true, "port": 9000, "trackOffsetsMs": {"artist|song":123}, "hiddenTracks":["artist|song"], "romanize":{"enabled":true} }"#;
         let mut expected: Settings = serde_json::from_slice(bytes).unwrap();
         expected.nested_bracket_keys_version = 1;
         std::fs::write(&p, bytes).unwrap();
@@ -691,7 +741,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
         std::fs::write(&p, "{not json").unwrap();
         let s = SettingsStore::load(p.clone()).get();
-        assert_eq!(s, Settings::default());
+        assert_eq!(s, Settings { api_token: s.api_token.clone(), ..Settings::default() });
         assert_eq!(std::fs::read_to_string(d.path().join("settings.json.bak")).unwrap(), "{not json");
     }
     #[test] fn offset_clamped() {

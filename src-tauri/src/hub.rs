@@ -57,11 +57,23 @@ pub struct Art {
 pub struct Hub {
     tx: watch::Sender<Snapshot>,
     art: RwLock<Option<Art>>,
+    api_token: RwLock<String>,
 }
 
 impl Hub {
     pub fn new(initial: Snapshot) -> Self {
-        Self { tx: watch::Sender::new(initial), art: RwLock::new(None) }
+        Self { tx: watch::Sender::new(initial), art: RwLock::new(None), api_token: RwLock::new(crate::settings::new_api_token()) }
+    }
+
+    pub fn set_api_token(&self, token: String) {
+        *self.api_token.write().expect("API token lock") = token;
+    }
+
+    pub fn api_token_matches(&self, candidate: &str) -> bool {
+        use sha2::{Digest, Sha256};
+        use subtle::ConstantTimeEq;
+        let expected = self.api_token.read().expect("API token lock");
+        bool::from(Sha256::digest(expected.as_bytes()).ct_eq(&Sha256::digest(candidate.as_bytes())))
     }
 
     pub fn subscribe(&self) -> watch::Receiver<Snapshot> {

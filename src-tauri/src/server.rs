@@ -151,22 +151,29 @@ async fn nowplaying_text(State(st): State<AppState>) -> Response {
 }
 
 /// Select the lyric at the overlay's effective position, without clock easing.
-fn current_line(snapshot: &crate::hub::Snapshot, now_ms: i64) -> String {
+pub(crate) fn current_line_index(snapshot: &crate::hub::Snapshot, now_ms: i64) -> Option<usize> {
     use crate::lyrics::LyricsStatus;
     use crate::model::LyricsResult;
-    if snapshot.lyrics_hidden { return String::new(); }
-    let Some(np) = &snapshot.now_playing else { return String::new() };
-    let LyricsStatus::Ready(LyricsResult::Synced(lines)) = &snapshot.lyrics else {
-        return String::new();
-    };
+    if snapshot.lyrics_hidden { return None; }
+    snapshot.now_playing.as_ref()?;
+    let LyricsStatus::Ready(LyricsResult::Synced(lines)) = &snapshot.lyrics else { return None; };
+    let position = playback_position(snapshot, now_ms)?
+        + i128::from(snapshot.global_offset_ms) + i128::from(snapshot.track_offset_ms);
+    lines.iter().rposition(|line| i128::from(line.time_ms) <= position)
+}
+
+pub(crate) fn playback_position(snapshot: &crate::hub::Snapshot, now_ms: i64) -> Option<i128> {
+    let np = snapshot.now_playing.as_ref()?;
     let elapsed = if np.is_playing {
         (i128::from(now_ms) - i128::from(np.sampled_at)).max(0)
     } else { 0 };
-    let position = i128::from(np.position_ms) + elapsed
-        + i128::from(snapshot.global_offset_ms) + i128::from(snapshot.track_offset_ms);
-    lines.iter().rev().find(|line| i128::from(line.time_ms) <= position)
-        .map(|line| line.text.split_whitespace().collect::<Vec<_>>().join(" "))
-        .unwrap_or_default()
+    Some(i128::from(np.position_ms) + elapsed)
+}
+
+fn current_line(snapshot: &crate::hub::Snapshot, now_ms: i64) -> String {
+    let Some(index) = current_line_index(snapshot, now_ms) else { return String::new(); };
+    let crate::lyrics::LyricsStatus::Ready(crate::model::LyricsResult::Synced(lines)) = &snapshot.lyrics else { return String::new(); };
+    lines[index].text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 async fn currentline_text(State(st): State<AppState>) -> Response {
@@ -214,6 +221,18 @@ async fn ws(State(st): State<AppState>, headers: axum::http::HeaderMap, up: WebS
     up.on_upgrade(move |socket| pump(socket, st.hub))
 }
 
+#[derive(Deserialize)]
+struct ApiQuery { token: Option<String> }
+
+async fn api_ws(State(st): State<AppState>, headers: axum::http::HeaderMap, Query(query): Query<ApiQuery>, up: WebSocketUpgrade) -> Response {
+    if headers.contains_key(header::ORIGIN) && !query.token.as_deref().is_some_and(|t| st.hub.api_token_matches(t)) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    up.max_message_size(4096).max_frame_size(4096).write_buffer_size(0)
+        .max_write_buffer_size(crate::api_ws::MAX_EVENT_BYTES + 1024)
+        .on_upgrade(move |socket| crate::api_ws::pump(socket, st.hub, format!("http://127.0.0.1:{}", st.port)))
+}
+
 async fn pump(mut socket: WebSocket, hub: Arc<Hub>) {
     let mut rx = hub.subscribe();
     let first = frame(&rx.borrow_and_update());
@@ -245,6 +264,7 @@ pub fn router(hub: Arc<Hub>, oauth: Arc<dyn OAuthCallback>, port: u16) -> Router
         .route("/assets/{*path}", get(asset))
         .route("/art/{key}", get(art))
         .route("/ws", get(ws))
+        .route("/api/v1/ws", get(api_ws))
         .route("/nowplaying.txt", get(nowplaying_text))
         .route("/api/nowplaying", get(nowplaying_json))
         .route("/currentline.txt", get(currentline_text))
@@ -298,6 +318,90 @@ mod tests {
     use futures_util::StreamExt;
     use std::sync::Arc;
     use tokio_tungstenite::tungstenite::Message as TMsg;
+
+    #[tokio::test]
+    async fn public_api_auth_host_rotation_and_initial_events() {
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
+        let (hub, port, _sd) = boot().await;
+        hub.set_api_token("a".repeat(64));
+        let mut snapshot = synced_snapshot();
+        snapshot.now_playing.as_mut().unwrap().is_playing = false;
+        hub.modify(|s| *s = snapshot);
+        for (origin, token, host, allowed) in [
+            (None, "", false, true),
+            (Some("https://foreign.example"), "", false, false),
+            (Some("https://foreign.example"), "wrong", false, false),
+            (Some("http://tauri.localhost"), "", false, false),
+            (Some("null"), "a", false, true),
+            (Some("https://foreign.example"), "a", false, true),
+            (None, "", true, false),
+        ] {
+            let token = if token == "a" { "a".repeat(64) } else { token.into() };
+            let mut req = format!("ws://127.0.0.1:{port}/api/v1/ws?token={token}").into_client_request().unwrap();
+            if let Some(origin) = origin { req.headers_mut().insert("origin", origin.parse().unwrap()); }
+            if host { req.headers_mut().insert("host", "evil.example".parse().unwrap()); }
+            let result = tokio_tungstenite::connect_async(req).await;
+            if allowed {
+                let (mut ws, _) = result.unwrap();
+                for expected in ["hello", "track", "playback", "lyrics"] {
+                    assert_eq!(next_json(&mut ws).await["type"], expected);
+                }
+            } else {
+                match result { Err(Error::Http(response)) => assert_eq!(response.status(), 403), _ => panic!("expected 403") }
+            }
+        }
+        hub.set_api_token("b".repeat(64));
+        let mut req = format!("ws://127.0.0.1:{port}/api/v1/ws?token={}", "a".repeat(64)).into_client_request().unwrap();
+        req.headers_mut().insert("origin", "https://foreign.example".parse().unwrap());
+        assert!(matches!(tokio_tungstenite::connect_async(req).await, Err(Error::Http(r)) if r.status() == 403));
+        let mut req = format!("ws://127.0.0.1:{port}/api/v1/ws?token={}", "b".repeat(64)).into_client_request().unwrap();
+        req.headers_mut().insert("origin", "https://foreign.example".parse().unwrap());
+        assert!(tokio_tungstenite::connect_async(req).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn public_api_oversized_event_closes_instead_of_buffering() {
+        let (hub, port, _sd) = boot().await;
+        let mut snapshot = synced_snapshot();
+        snapshot.lyrics = crate::lyrics::LyricsStatus::Ready(crate::model::LyricsResult::PlainOnly("x".repeat(crate::api_ws::MAX_EVENT_BYTES)));
+        hub.modify(|s| *s = snapshot);
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/api/v1/ws")).await.unwrap();
+        for expected in ["hello", "track", "playback"] { assert_eq!(next_json(&mut ws).await["type"], expected); }
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(2), ws.next()).await.unwrap();
+        assert!(!matches!(closed, Some(Ok(TMsg::Text(_)))));
+    }
+
+    #[tokio::test]
+    async fn public_api_timer_seek_pause_offset_hide_idle_and_read_only() {
+        use std::time::Duration;
+        use futures_util::SinkExt;
+        let (hub, port, _sd) = boot().await;
+        let mut s = synced_snapshot();
+        if let crate::lyrics::LyricsStatus::Ready(crate::model::LyricsResult::Synced(lines)) = &mut s.lyrics {
+            lines[0].time_ms = 100; lines[1].time_ms = 500;
+        }
+        s.now_playing.as_mut().unwrap().sampled_at = crate::playback::system::now_unix_ms();
+        hub.modify(|snap| *snap = s);
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/api/v1/ws")).await.unwrap();
+        for expected in ["hello", "track", "playback", "lyrics", "line"] {
+            let event = tokio::time::timeout(Duration::from_secs(2), next_json(&mut ws)).await.unwrap();
+            assert_eq!(event["type"], expected);
+        }
+        hub.modify(|s| { let np = s.now_playing.as_mut().unwrap(); np.is_playing = false; np.position_ms = 0; });
+        assert_eq!(next_json(&mut ws).await["type"], "playback");
+        assert!(tokio::time::timeout(Duration::from_millis(550), ws.next()).await.is_err());
+        hub.modify(|s| s.global_offset_ms = 500);
+        assert_eq!(next_json(&mut ws).await["type"], "lyrics");
+        assert_eq!(next_json(&mut ws).await["index"], 1);
+        hub.modify(|s| s.lyrics_hidden = true);
+        assert_eq!(next_json(&mut ws).await["kind"], "hidden");
+        assert!(tokio::time::timeout(Duration::from_millis(50), ws.next()).await.is_err());
+        hub.modify(|s| s.now_playing = None);
+        assert_eq!(next_json(&mut ws).await["type"], "idle");
+        ws.send(TMsg::Text("{\"type\":\"play\"}".into())).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(2), ws.next()).await.is_ok());
+        assert!(hub.current().now_playing.is_none());
+    }
 
     #[test]
     fn bind_errors_distinguish_permissions_from_busy_ports() {

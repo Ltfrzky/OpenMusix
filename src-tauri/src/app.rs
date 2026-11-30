@@ -34,6 +34,7 @@ impl AppCtx {
     /// Re-project settings into the hub (mode, styles, offsets, flags).
     pub fn sync_settings(&self) {
         let s = self.settings.get();
+        self.hub.set_api_token(s.api_token.clone());
         self.hub.modify(|snap| project_settings(&s, snap));
     }
 
