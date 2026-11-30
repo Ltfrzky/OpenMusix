@@ -136,7 +136,7 @@
         Add this exact Redirect URI:
         <span class="copyrow">
           <code>{redirect}</code>
-          <button class="btn" onclick={copyRedirect}><span class="icon">{copied ? "check" : "content_copy"}</span></button>
+          <button class="btn" aria-label="Copy redirect URI" onclick={copyRedirect}><span class="icon" aria-hidden="true">{copied ? "check" : "content_copy"}</span></button>
         </span>
       </li>
       <li>Under "Which API/SDKs are you planning to use?", tick <strong>Web API</strong> and save.</li>
@@ -159,30 +159,59 @@
     gap: var(--sp-2);
     flex-wrap: wrap;
   }
+  .title {
+    gap: var(--sp-2);
+  }
+  .title h2 {
+    margin-right: 4px;
+  }
   .tag {
-    height: 20px;
-    padding: 0 7px;
+    height: 24px;
+    padding: 0 10px;
     display: inline-flex;
     align-items: center;
-    border-radius: 6px;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--ink-3);
-    box-shadow: inset 0 0 0 1px var(--rule);
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-2);
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
   }
   .tag.premium {
-    color: var(--tally);
-    box-shadow: inset 0 0 0 1px rgba(245, 181, 68, 0.3);
+    color: var(--tally-bright);
+    background: rgba(235, 103, 99, 0.1);
+    box-shadow: inset 0 0 0 1px var(--tally);
   }
   ol {
+    counter-reset: step;
+    list-style: none;
     margin: 0 0 var(--sp-4);
-    padding-left: 20px;
+    padding: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--sp-3);
-    color: var(--ink-2);
-    font-size: 13px;
+    gap: 10px;
+    color: var(--ink-1);
+    font-size: 14px;
     line-height: 1.45;
+  }
+  li {
+    counter-increment: step;
+    position: relative;
+    padding-left: 40px;
+  }
+  li::before {
+    content: counter(step);
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--tally);
+    color: var(--tally-ink);
+    font-size: 12px;
+    font-weight: 700;
   }
   strong {
     color: var(--ink-1);
@@ -195,26 +224,53 @@
     color: var(--ink-1);
     user-select: text;
   }
+  ol .mono {
+    font-family: inherit;
+    font-size: inherit;
+    color: var(--tally-bright);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
   .copyrow {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
     margin-top: var(--sp-2);
   }
+  .copyrow {
+    position: relative;
+  }
   .copyrow code {
     flex: 1;
-    padding: 8px var(--sp-3);
+    min-width: 0;
+    overflow-wrap: anywhere;
+    padding: 7px 44px 7px var(--sp-3);
     border-radius: var(--r-sm);
-    background: var(--booth-inset);
-    box-shadow: inset 0 0 0 1px var(--rule);
+    background: rgba(0, 0, 0, 0.18);
+    box-shadow: inset 0 0 0 1px var(--rule-field);
+    font-size: 13px;
   }
   .copyrow .btn {
-    width: 40px;
+    position: absolute;
+    right: 4px;
+    width: 30px;
+    min-height: 26px;
     padding: 0;
+    background: transparent;
+    box-shadow: none;
   }
   .connect {
     display: flex;
-    gap: var(--sp-2);
+    gap: var(--sp-3);
+    padding-left: 40px;
+  }
+  .connect input {
+    min-height: 34px;
+  }
+  .connect .btn.tally {
+    min-width: 100px;
+    font-size: 14px;
+    font-weight: 600;
   }
   .connect input {
     font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
@@ -237,7 +293,7 @@
     box-shadow: 0 0 8px var(--live);
   }
   .err {
-    color: var(--onair);
+    color: var(--onair-ink);
     margin-top: var(--sp-2);
   }
 </style>

@@ -111,11 +111,12 @@
 
 <div class="settings">
   {#if saveError}<p class="hint err" role="alert">{saveError}</p>{/if}
+  <div class="col">
   <section class="card">
     <header><h2>Overlay</h2></header>
     <div class="field">
       <label for="port">Local port</label>
-      <div class="inline">
+      <div class="inline port">
         <input id="port" type="number" min="1" max="65535" bind:value={portDraft} bind:this={portInput} oninput={() => { portDirty = true; portNote = null; portRevision++; }} onkeydown={(e) => e.key === "Enter" && applyPort()} />
         <button class="btn" onclick={applyPort} disabled={portDraft === settings.port}>Apply</button>
       </div>
@@ -144,6 +145,12 @@
 
   <RomanizationSection {settings} {onSave} />
 
+  <SavedSongs {settings} {onForget} />
+  </div>
+
+  <div class="col">
+  {@render spotify?.()}
+
   <section class="card">
     <header><h2>App</h2></header>
     <label class="switch"><span>Start at login</span><input type="checkbox" checked={settings.startWithWindows} onchange={(e) => saveToggle({ startWithWindows: e.currentTarget.checked })} /></label>
@@ -156,61 +163,115 @@
       <p class="hint">Lyrics come from LRCLIB. Drop your own files named <code>Artist - Title.lrc</code> in the lyrics folder to override them.</p>
     </header>
     <div class="actions">
-      <button class="btn" onclick={() => run(api.openLyricsFolder, "Opened")}><span class="icon">folder_open</span>Open lyrics folder</button>
-      <button class="btn" onclick={() => run(api.clearCache, "Cache cleared")}><span class="icon">delete_sweep</span>Clear lyrics cache</button>
+      <button class="btn" onclick={() => run(api.openLyricsFolder, "Opened")}><span class="icon" aria-hidden="true">folder_open</span>Open lyrics folder</button>
+      <button class="btn" onclick={() => run(api.clearCache, "Cache cleared")}><span class="icon" aria-hidden="true">delete</span>Clear lyrics cache</button>
       <span class="hint" role="status">{toast}</span>
     </div>
   </section>
 
-  <SavedSongs {settings} {onForget} />
-
-  {@render spotify?.()}
+  </div>
 </div>
 
 <style>
   .settings {
+    display: grid;
+    grid-template-columns: minmax(0, 0.96fr) minmax(0, 1.04fr);
+    gap: var(--sp-3);
+    align-items: start;
+    padding-top: 4px;
+  }
+  @media (max-width: 860px) {
+    .settings {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .settings > .err {
+    grid-column: 1 / -1;
+  }
+  .col {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-4);
-    max-width: 640px;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+  .settings :global(.card) {
+    padding: 16px 20px 20px;
+  }
+  .settings :global(.card > header h2),
+  .settings :global(.card > header .title h2) {
+    font-size: 26px;
   }
   .field {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--sp-2) var(--sp-3);
     margin-bottom: var(--sp-4);
+  }
+  .field > .hint {
+    grid-column: 1 / -1;
+    margin-top: -2px;
   }
   label,
   .lbl,
   .switch span {
-    color: var(--ink-2);
-    font-size: 13px;
+    color: var(--ink-1);
+    font-size: 15px;
+    font-weight: 500;
   }
   .inline {
     display: flex;
-    gap: var(--sp-2);
+    gap: var(--sp-3);
   }
   .inline input {
-    max-width: 140px;
+    width: 124px;
     font-variant-numeric: tabular-nums;
   }
   .recorder {
     justify-content: flex-start;
-    width: 220px;
+    width: 124px;
+    background: rgba(0, 0, 0, 0.18);
+    box-shadow: inset 0 0 0 1px var(--rule-field);
     font-variant-numeric: tabular-nums;
+    font-size: 14px;
+  }
+  .inline:not(:has(.recorder + .btn)) .recorder {
+    width: 200px;
+  }
+  .card {
+    container-type: inline-size;
+  }
+  /* Narrow cards stack the label above its controls instead of squeezing it. */
+  @container (max-width: 440px) {
+    .field {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
   .recorder.recording {
     box-shadow: inset 0 0 0 1.5px var(--tally);
-    color: var(--tally);
+    color: var(--tally-bright);
+  }
+  .inline .btn:not(.recorder) {
+    min-width: 64px;
   }
   .err {
-    color: var(--onair);
+    color: var(--onair-ink);
   }
   .actions {
-    display: flex;
-    gap: var(--sp-2);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--sp-3);
     align-items: center;
-    flex-wrap: wrap;
+  }
+  .actions .btn {
+    min-height: 37px;
+    font-size: 14px;
+  }
+  .actions [role="status"]:empty {
+    display: none;
+  }
+  .actions [role="status"] {
+    grid-column: 1 / -1;
   }
   code {
     color: var(--ink-2);

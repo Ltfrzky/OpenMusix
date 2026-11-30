@@ -26,10 +26,10 @@
     position: relative;
     width: 100%;
     aspect-ratio: 16 / 9;
-    border-radius: var(--r-lg);
+    border-radius: var(--r-sm);
     overflow: hidden;
     background:
-      radial-gradient(120% 90% at 30% 20%, #23252c 0%, #121317 60%),
+      radial-gradient(70% 60% at 50% 50%, #1d1620 0%, #110c15 75%),
       var(--booth-inset);
     box-shadow: inset 0 0 0 1px var(--rule);
   }
@@ -68,10 +68,10 @@
     display: inline-flex;
     align-items: center;
     border-radius: 6px;
-    background: rgba(0, 0, 0, 0.45);
+    background: transparent;
     color: var(--ink-3);
-    font-size: 11px;
-    font-weight: 600;
+    font-size: 11.5px;
+    font-weight: 500;
     letter-spacing: 0.04em;
     text-transform: uppercase;
   }

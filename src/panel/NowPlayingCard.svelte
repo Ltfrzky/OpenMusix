@@ -105,6 +105,7 @@
 </script>
 
 <section class="np" class:idle={!np}>
+  {#if art}<img class="ambient" src={art} alt="" aria-hidden="true" />{/if}
   <div class="art">
     {#if art}
       <img src={art} alt="" />
@@ -113,31 +114,28 @@
     {/if}
   </div>
   <div class="meta">
+    {#if np}
+      <h1 class="title">{np.track.title}</h1>
+      <p class="artist">{np.track.artist}{np.track.album ? ` · ${np.track.album}` : ""}</p>
+    {:else}
+      <h1 class="title muted">Nothing playing</h1>
+      <p class="artist">Play a song in Spotify, YouTube Music or any player — it shows up here.</p>
+    {/if}
     <div class="tags">
       <span class="tally" class:on={np?.isPlaying}>
         <span class="dot"></span>{np ? (np.isPlaying ? "On air" : "Paused") : "Standing by"}
       </span>
       {#if np}
-        <span class="source">{np.source === "spotify" ? "Spotify" : "This PC"}</span>
+        <span class="source"><span class="icon" aria-hidden="true">{np.source === "spotify" ? "graphic_eq" : "desktop_windows"}</span>{np.source === "spotify" ? "Spotify" : "This PC"}</span>
       {/if}
       {#if lyricsChip}
-        <span class="chip {lyricsChip.tone}">{lyricsChip.label}</span>
-        <button class="btn" disabled={reloading || snapshot?.lyrics.status === "loading"} onclick={reload}>Reload</button>
-        {#if snapshot?.lyrics.status === "ready" && snapshot.lyrics.result.kind === "synced"}
-          <button class="btn" disabled={saving} onclick={saveLyrics}>Save as .lrc</button>
-        {/if}
+        <span class="chip {lyricsChip.tone}">{#if lyricsChip.tone === "live"}<span class="icon" aria-hidden="true">check</span>{/if}{lyricsChip.label}</span>
       {/if}
     </div>
     {#if np}
       {#if savedPath}<p class="roman-hint" role="status">Saved to {savedPath}</p>{/if}
       {#if saveError}<p class="roman-hint err" role="alert">{saveError}</p>{/if}
       {#if reloadError}<p class="roman-hint err">{reloadError}</p>{/if}
-      <h1 class="title">{np.track.title}</h1>
-      <p class="artist">{np.track.artist}{np.track.album ? ` · ${np.track.album}` : ""}</p>
-      <label class="roman-hint">
-        <input type="checkbox" checked={snapshot?.lyricsHidden ?? false} disabled={hiding || !onHide || !snapshot?.trackKey} onchange={(e) => hide(e.currentTarget)} />
-        Hide lyrics for this song
-      </label>
       {#if hideError}<p class="roman-hint err" role="alert">{hideError}</p>{/if}
       {#each missing as id (id)}
         <p class="roman-hint">
@@ -146,32 +144,76 @@
         </p>
       {/each}
       {#if missing.length && installError}<p class="roman-hint err">{installError}</p>{/if}
-    {:else}
-      <h1 class="title muted">Nothing playing</h1>
-      <p class="artist">Play a song in Spotify, YouTube Music or any player — it shows up here.</p>
     {/if}
   </div>
+  {#if np}
+    <div class="actions">
+      {#if lyricsChip}
+        <div class="buttons">
+          <button class="btn" disabled={reloading || snapshot?.lyrics.status === "loading"} onclick={reload}><span class="icon" aria-hidden="true">refresh</span>Reload</button>
+          {#if snapshot?.lyrics.status === "ready" && snapshot.lyrics.result.kind === "synced"}
+            <button class="btn" disabled={saving} onclick={saveLyrics}><span class="icon" aria-hidden="true">download</span>Save as .lrc</button>
+          {/if}
+        </div>
+      {/if}
+      <label class="hide">
+        <input type="checkbox" checked={snapshot?.lyricsHidden ?? false} disabled={hiding || !onHide || !snapshot?.trackKey} onchange={(e) => hide(e.currentTarget)} />
+        Hide lyrics for this song
+      </label>
+    </div>
+  {/if}
 </section>
 
 <style>
   .np {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    flex: none;
     display: flex;
-    gap: var(--sp-4);
+    gap: 20px;
     align-items: center;
     min-width: 0;
+    min-height: 143px;
+    padding: 10px 26px 10px 17px;
+    border-radius: var(--r-xl);
+    background:
+      radial-gradient(90% 140% at 85% 30%, rgba(178, 95, 87, 0.42), transparent 70%),
+      linear-gradient(100deg, #3a2430 0%, #4a2e39 55%, #5a3438 100%);
+    box-shadow: inset 0 0 0 1px var(--rule), 0 18px 40px -24px rgba(0, 0, 0, 0.8);
+  }
+  .np.idle {
+    background: linear-gradient(100deg, #2a2030, #33242f);
+  }
+  .ambient {
+    position: absolute;
+    inset: -40px;
+    z-index: -1;
+    width: calc(100% + 80px);
+    height: calc(100% + 80px);
+    object-fit: cover;
+    filter: blur(34px) saturate(1.2) brightness(0.55);
+  }
+  .np:has(.ambient)::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: linear-gradient(100deg, rgba(40, 22, 34, 0.75), rgba(70, 36, 44, 0.35));
   }
   .art {
     flex: none;
-    width: 72px;
-    height: 72px;
+    width: 122px;
+    height: 122px;
     border-radius: var(--r-md);
-    background: var(--booth-high);
+    background: rgba(0, 0, 0, 0.25);
     display: grid;
     place-items: center;
     overflow: hidden;
-    color: var(--ink-3);
-    outline: 1px solid rgba(255, 255, 255, 0.1);
+    color: var(--ink-2);
+    outline: 1px solid rgba(255, 255, 255, 0.14);
     outline-offset: -1px;
+    box-shadow: 0 10px 24px -10px rgba(0, 0, 0, 0.7);
   }
   .art img {
     width: 100%;
@@ -179,9 +221,10 @@
     object-fit: cover;
   }
   .art .icon {
-    font-size: 28px;
+    font-size: 40px;
   }
   .meta {
+    flex: 1;
     min-width: 0;
     display: flex;
     flex-direction: column;
@@ -189,10 +232,10 @@
   }
   .tags {
     display: flex;
-    gap: var(--sp-2);
+    gap: 12px;
     align-items: center;
     flex-wrap: wrap;
-    margin-bottom: 2px;
+    margin-top: 6px;
   }
   .tally,
   .source,
@@ -200,42 +243,50 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 22px;
-    padding: 0 8px;
-    border-radius: 6px;
-    font-size: 11px;
+    height: 25px;
+    padding: 0 12px;
+    border-radius: 999px;
+    font-size: 12px;
     font-weight: 600;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.02em;
     text-transform: uppercase;
-    color: var(--ink-3);
-    box-shadow: inset 0 0 0 1px var(--rule);
+    color: var(--ink-2);
+    background: rgba(0, 0, 0, 0.16);
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
+  }
+  .tags .icon {
+    font-size: 15px;
   }
   .tally .dot {
-    width: 6px;
-    height: 6px;
+    width: 7px;
+    height: 7px;
     border-radius: 50%;
     background: var(--ink-4);
   }
   .tally.on {
-    color: var(--onair);
-    box-shadow: inset 0 0 0 1px rgba(229, 72, 77, 0.35);
+    color: #fff;
+    background: var(--onair-fill);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
   }
   .tally.on .dot {
-    background: var(--onair);
-    box-shadow: 0 0 8px var(--onair);
+    background: var(--onair-ink);
   }
   .source {
-    color: var(--ink-2);
+    color: var(--ink-1);
   }
   .chip.live {
-    color: var(--live);
+    color: var(--live-ink);
+    background: rgba(79, 216, 151, 0.16);
+    box-shadow: inset 0 0 0 1px rgba(79, 216, 151, 0.45);
   }
   .chip.warn {
-    color: var(--onair);
+    color: var(--onair-ink);
+    box-shadow: inset 0 0 0 1px rgba(209, 70, 81, 0.6);
   }
   .title {
-    font-size: 22px;
-    line-height: 1.2;
+    font-size: 36px;
+    font-weight: 700;
+    line-height: 1.1;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -245,25 +296,79 @@
   }
   .artist {
     color: var(--ink-2);
-    font-size: 13px;
+    font-size: 17px;
+    font-weight: 500;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .idle .artist {
+    white-space: normal;
+    font-size: 14px;
+  }
+  .actions {
+    flex: none;
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 14px;
+    padding-left: 34px;
+    margin: 18px 0;
+    box-shadow: inset 1px 0 0 var(--rule-strong);
+  }
+  .buttons {
+    display: flex;
+    gap: 12px;
+  }
+  .buttons .btn {
+    min-height: 33px;
+    background: rgba(0, 0, 0, 0.12);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+  }
+  .hide {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: var(--ink-2);
+    font-size: 13px;
+    cursor: pointer;
+  }
+  /* Short windows: give the vertical space to the preview. */
+  @media (max-height: 680px) {
+    .np {
+      min-height: 0;
+      gap: 16px;
+      padding: 10px 20px 10px 12px;
+    }
+    .art {
+      width: 76px;
+      height: 76px;
+    }
+    .title {
+      font-size: 26px;
+    }
+    .artist {
+      font-size: 14px;
+    }
+    .tags {
+      margin-top: 2px;
+    }
+    .actions {
+      margin: 8px 0;
+      gap: 8px;
+    }
   }
   .roman-hint {
     display: flex;
     gap: var(--sp-2);
     align-items: center;
     flex-wrap: wrap;
-    margin-top: 4px;
-    color: var(--ink-3);
+    margin-top: 2px;
+    color: var(--ink-2);
     font-size: 12px;
   }
   .roman-hint.err {
-    color: var(--onair);
-  }
-  .idle .artist {
-    white-space: normal;
-    color: var(--ink-3);
+    color: var(--onair-ink);
   }
 </style>
