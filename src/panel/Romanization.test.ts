@@ -21,7 +21,7 @@ import RomanizationSection from "./RomanizationSection.svelte";
 import NowPlayingCard from "./NowPlayingCard.svelte";
 
 const settings: Settings = {
-  port: 7878, hotkey: "Ctrl+Alt+L", mode: "focus", globalOffsetMs: 0, trackOffsetsMs: {},
+  port: 7878, hotkey: "Ctrl+Alt+L", nudgeEarlierHotkey: "", nudgeLaterHotkey: "", mode: "focus", globalOffsetMs: 0, trackOffsetsMs: {}, hiddenTracks: [],
   styles: { focus: PRESETS.spotlight, widget: PRESETS.glass }, showPlainLyrics: false, hideWhenIdle: false,
   startWithWindows: false, minimizeToTray: true, floatingWindow: false, spotifyClientId: null,
   romanize: { enabled: false, display: "below" },
@@ -85,7 +85,7 @@ function snap(over: Partial<Snapshot>): Snapshot {
   return {
     nowPlaying: { track: { title: "Song", artist: "Artist", album: null, durationMs: 1, artUrl: null }, positionMs: 0, sampledAt: 0, isPlaying: true, source: "system" },
     lyrics: { status: "loading" }, trackKey: "a|s", mode: "focus", styles: { focus: PRESETS.spotlight, widget: PRESETS.glass },
-    globalOffsetMs: 0, trackOffsetMs: 0, showPlainLyrics: false, hideWhenIdle: false,
+    globalOffsetMs: 0, trackOffsetMs: 0, lyricsHidden: false, showPlainLyrics: false, hideWhenIdle: false,
     romanize: { enabled: true, display: "below" }, roman: null, romanMissing: [], ...over,
   };
 }
@@ -107,4 +107,21 @@ test("install failure from the hint is shown", async () => {
 test("missing pack hint hidden when romanization is off", () => {
   const { queryByText } = render(NowPlayingCard, { snapshot: snap({ romanMissing: ["ja"], romanize: { enabled: false, display: "below" } }), artBase: "" });
   expect(queryByText(/Install the Japanese pack/)).toBeNull();
+});
+
+
+test("cancel failures appear inline", async () => {
+  packs[0] = { ...packs[0], state: "installing", pct: 62 };
+  cancelPackInstall.mockRejectedValueOnce("Cancel unavailable");
+  const { getByText, findByText } = render(RomanizationSection, { settings, onSave: vi.fn(async () => null) });
+  await tick();
+  await fireEvent.click(getByText("Cancel"));
+  expect(await findByText("Cancel unavailable")).toBeTruthy();
+});
+
+
+test("romanization save failures appear inline", async () => {
+  const { getByLabelText, findByRole } = render(RomanizationSection, { settings, onSave: vi.fn(async () => "Save unavailable") });
+  await fireEvent.click(getByLabelText("Romanize Chinese, Japanese and Korean lyrics"));
+  expect((await findByRole("alert")).textContent).toBe("Save unavailable");
 });

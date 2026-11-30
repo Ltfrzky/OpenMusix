@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, render } from "@testing-library/svelte";
-afterEach(() => cleanup());
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 import Overlay from "./Overlay.svelte";
 import { PRESETS } from "../lib/presets";
 import type { LyricsStatus, Snapshot } from "../lib/types";
@@ -10,7 +10,7 @@ function snap(lyrics: LyricsStatus, over: Partial<Snapshot> = {}): Snapshot {
   return {
     nowPlaying: { track: { title: "Song", artist: "Artist", album: null, durationMs: 200000, artUrl: null }, positionMs: 0, sampledAt: Date.now(), isPlaying: true, source: "system" },
     lyrics, trackKey: "artist|song", mode: "focus", styles: { focus: PRESETS.spotlight, widget: PRESETS.glass },
-    globalOffsetMs: 0, trackOffsetMs: 0, showPlainLyrics: false, hideWhenIdle: false,
+    globalOffsetMs: 0, trackOffsetMs: 0, lyricsHidden: false, showPlainLyrics: false, hideWhenIdle: false,
     romanize: { enabled: false, display: "below" }, roman: null, romanMissing: [], ...over,
   };
 }
@@ -79,4 +79,123 @@ test("plain lyrics romanized per line", () => {
 test("widget view also renders roman", () => {
   const { container } = render(Overlay, { snapshot: snap(zh, on("below")), pinnedMode: "widget" });
   expect(container.querySelector(".om-roman")?.textContent).toBe("nǐ hǎo");
+});
+
+
+test("hideWhenIdle hides after five paused seconds and restores on resume", async () => {
+  vi.useFakeTimers();
+  const playing = snap(synced, { hideWhenIdle: true });
+  const paused = { ...playing, nowPlaying: { ...playing.nowPlaying!, isPlaying: false } };
+  const { container, rerender } = render(Overlay, { snapshot: paused });
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(container.querySelector(".om-root.paused")).not.toBeNull();
+  await rerender({ snapshot: { ...paused } });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(container.querySelector(".om-root")).toBeNull();
+  await rerender({ snapshot: playing });
+  expect(container.querySelector(".om-root")).not.toBeNull();
+});
+
+test("pause timeout is cancelled on resume and pause remains dimmed when disabled", async () => {
+  vi.useFakeTimers();
+  const playing = snap(synced, { hideWhenIdle: true });
+  const paused = { ...playing, nowPlaying: { ...playing.nowPlaying!, isPlaying: false } };
+  const { container, rerender } = render(Overlay, { snapshot: paused });
+  await vi.advanceTimersByTimeAsync(4000);
+  await rerender({ snapshot: playing });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(container.querySelector(".om-root")).not.toBeNull();
+  await rerender({ snapshot: { ...paused, hideWhenIdle: false } });
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(container.querySelector(".om-root.paused")).not.toBeNull();
+});
+
+
+function animationFrames() {
+  const raf = vi.fn((cb: FrameRequestCallback) => setTimeout(() => cb(performance.now()), 16));
+  vi.stubGlobal("requestAnimationFrame", raf);
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+  return raf;
+}
+
+test.each(["empty", "paused", "idle", "disconnected"])("animation loop stops for %s", async (state) => {
+  vi.useFakeTimers();
+  const raf = animationFrames();
+  const snapshot = snap(state === "empty" ? { status: "ready", result: { kind: "synced", value: [] } } : synced);
+  if (state === "paused") snapshot.nowPlaying!.isPlaying = false;
+  if (state === "idle") snapshot.nowPlaying = null;
+  render(Overlay, { snapshot, disconnected: state === "disconnected" });
+  await vi.advanceTimersByTimeAsync(16);
+  const calls = raf.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(raf).toHaveBeenCalledTimes(calls);
+});
+
+test("playing lyrics advance on time, stop on pause, and restart on resume", async () => {
+  vi.useFakeTimers();
+  const raf = animationFrames();
+  const lyrics: LyricsStatus = { status: "ready", result: { kind: "synced", value: [
+    { timeMs: 0, text: "First" }, { timeMs: 1000, text: "Second" },
+  ] } };
+  const snapshot = snap(lyrics);
+  const { container, rerender } = render(Overlay, { snapshot });
+  await vi.advanceTimersByTimeAsync(992);
+  expect(container.querySelector(".om-line.current")?.textContent?.trim()).toBe("First");
+  await vi.advanceTimersByTimeAsync(16);
+  expect(container.querySelector(".om-line.current")?.textContent?.trim()).toBe("Second");
+  const paused = { ...snapshot, nowPlaying: { ...snapshot.nowPlaying!, positionMs: 1500, sampledAt: Date.now(), isPlaying: false } };
+  await rerender({ snapshot: paused });
+  const calls = raf.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(raf).toHaveBeenCalledTimes(calls);
+  await rerender({ snapshot: { ...paused, nowPlaying: { ...paused.nowPlaying, isPlaying: true, sampledAt: Date.now() } } });
+  await vi.advanceTimersByTimeAsync(16);
+  expect(raf.mock.calls.length).toBeGreaterThan(calls);
+});
+
+
+test.each(["focus", "widget"] as const)("%s hides synced lyrics and restores them from the same snapshot", async (mode) => {
+  const snapshot = snap(synced, { lyricsHidden: true, mode });
+  const { container, getByText, rerender } = render(Overlay, { snapshot });
+  expect(container.querySelector(".om-line")).toBeNull();
+  expect(getByText("Song")).toBeTruthy();
+  expect(getByText("Artist")).toBeTruthy();
+  await rerender({ snapshot: { ...snapshot, lyricsHidden: false } });
+  expect(getByText("First line")).toBeTruthy();
+});
+
+test.each(["focus", "widget"] as const)("%s hides plain lyrics and romanization too", (mode) => {
+  const snapshot = snap({ status: "ready", result: { kind: "plainOnly", value: "wrong words" } }, {
+    lyricsHidden: true, mode, showPlainLyrics: true, romanize: { enabled: true, display: "replace" }, roman: ["roman words"],
+  });
+  const { queryByText, container } = render(Overlay, { snapshot });
+  expect(queryByText("wrong words")).toBeNull();
+  expect(queryByText("roman words")).toBeNull();
+  expect(queryByText("No synced lyrics")).toBeNull();
+  expect(container.querySelector(".om-line")).toBeNull();
+});
+
+
+test("paused preview stays visible and dimmed after the idle timeout", async () => {
+  vi.useFakeTimers();
+  const snapshot = snap(synced, { hideWhenIdle: true });
+  snapshot.nowPlaying!.isPlaying = false;
+  const { container } = render(Overlay, { snapshot, preview: true });
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(container.querySelector(".om-root.preview.paused")).not.toBeNull();
+});
+
+test("pause correction immediately highlights the reported line without animation", async () => {
+  vi.useFakeTimers();
+  animationFrames();
+  const snapshot = snap({ status: "ready", result: { kind: "synced", value: [
+    { timeMs: 0, text: "First" }, { timeMs: 1000, text: "Second" },
+  ] } });
+  snapshot.nowPlaying!.positionMs = 1100;
+  const { container, rerender } = render(Overlay, { snapshot });
+  expect(container.querySelector(".om-line.current")?.textContent?.trim()).toBe("Second");
+  await rerender({ snapshot: { ...snapshot, nowPlaying: { ...snapshot.nowPlaying!, positionMs: 950, isPlaying: false } } });
+  expect(container.querySelector(".om-line.current")?.textContent?.trim()).toBe("First");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(container.querySelector(".om-line.current")?.textContent?.trim()).toBe("First");
 });

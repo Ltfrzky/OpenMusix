@@ -120,6 +120,35 @@ async fn art(State(st): State<AppState>, Path(key): Path<String>) -> Response {
     }
 }
 
+fn now_playing_line(track: &crate::model::Track) -> String {
+    let title = track.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let artist = track.artist.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.is_empty() { return String::new(); }
+    if artist.is_empty() { title } else { format!("{artist} - {title}") }
+}
+
+async fn nowplaying_text(State(st): State<AppState>) -> Response {
+    let text = st.hub.current().now_playing
+        .map(|np| now_playing_line(&np.track))
+        .unwrap_or_default();
+    ([(header::CACHE_CONTROL, "no-store")], text).into_response()
+}
+
+async fn nowplaying_json(State(st): State<AppState>) -> Response {
+    let data = st.hub.current().now_playing.map(|np| {
+        let elapsed = if np.is_playing {
+            crate::playback::system::now_unix_ms().saturating_sub(np.sampled_at).max(0) as u64
+        } else { 0 };
+        let position = np.position_ms.saturating_add(elapsed);
+        let position = np.track.duration_ms.map_or(position, |d| position.min(d));
+        serde_json::json!({
+            "title": np.track.title, "artist": np.track.artist, "album": np.track.album,
+            "isPlaying": np.is_playing, "positionMs": position, "durationMs": np.track.duration_ms,
+        })
+    });
+    ([(header::CACHE_CONTROL, "no-store")], axum::Json(data)).into_response()
+}
+
 #[derive(Deserialize)]
 struct CallbackQuery {
     code: Option<String>,
@@ -175,6 +204,8 @@ pub fn router(hub: Arc<Hub>, oauth: Arc<dyn OAuthCallback>, port: u16) -> Router
         .route("/assets/{*path}", get(asset))
         .route("/art/{key}", get(art))
         .route("/ws", get(ws))
+        .route("/nowplaying.txt", get(nowplaying_text))
+        .route("/api/nowplaying", get(nowplaying_json))
         .route("/spotify/callback", get(spotify_callback))
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard_host))
         .with_state(state)
@@ -198,13 +229,22 @@ pub fn start_on(listener: tokio::net::TcpListener, hub: Arc<Hub>, oauth: Arc<dyn
     Shutdown(tx)
 }
 
+fn bind_error(port: u16, error: std::io::Error) -> ServerStatus {
+    match error.kind() {
+        std::io::ErrorKind::AddrInUse => ServerStatus::PortInUse { port },
+        std::io::ErrorKind::PermissionDenied => ServerStatus::Failed {
+            port,
+            message: format!("Port {port} is reserved by the OS, needs elevated rights, or is held exclusively by another program."),
+        },
+        _ => ServerStatus::Failed { port, message: error.to_string() },
+    }
+}
+
 /// Bind 127.0.0.1:`port`. The port is fixed: a busy port is reported, never switched.
 pub async fn start_server(port: u16, hub: Arc<Hub>, oauth: Arc<dyn OAuthCallback>) -> (ServerStatus, Option<Shutdown>) {
     match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
         Ok(l) => (ServerStatus::Running { port }, Some(start_on(l, hub, oauth))),
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => (ServerStatus::PortInUse { port }, None),
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => (ServerStatus::PortInUse { port }, None),
-        Err(e) => (ServerStatus::Failed { port, message: e.to_string() }, None),
+        Err(e) => (bind_error(port, e), None),
     }
 }
 
@@ -216,6 +256,16 @@ mod tests {
     use futures_util::StreamExt;
     use std::sync::Arc;
     use tokio_tungstenite::tungstenite::Message as TMsg;
+
+    #[test]
+    fn bind_errors_distinguish_permissions_from_busy_ports() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(bind_error(80, Error::from(ErrorKind::PermissionDenied)), ServerStatus::Failed {
+            port: 80, message: "Port 80 is reserved by the OS, needs elevated rights, or is held exclusively by another program.".into(),
+        });
+        assert_eq!(bind_error(80, Error::from(ErrorKind::AddrInUse)), ServerStatus::PortInUse { port: 80 });
+        assert!(matches!(bind_error(80, Error::from(ErrorKind::Other)), ServerStatus::Failed { .. }));
+    }
 
     async fn boot() -> (Arc<Hub>, u16, Shutdown) {
         let hub = Arc::new(Hub::new(Snapshot::default()));
@@ -330,5 +380,85 @@ mod tests {
         let (_h, port, _sd) = boot().await;
         let r = reqwest::get(format!("http://127.0.0.1:{port}/spotify/callback?code=abc&state=s")).await.unwrap();
         assert!(r.text().await.unwrap().contains("Spotify is not set up"));
+    }
+
+    #[tokio::test]
+    async fn nowplaying_live_position_advances_and_caps_at_duration() {
+        use crate::model::{NowPlaying, Source, Track};
+        let (h, port, _sd) = boot().await;
+        let url = format!("http://127.0.0.1:{port}/api/nowplaying");
+        for position_ms in [199000, 200100] {
+            h.modify(|s| s.now_playing = Some(NowPlaying {
+                track: Track { title: "Song".into(), artist: "Artist".into(), duration_ms: Some(200000), ..Default::default() },
+                position_ms, sampled_at: crate::playback::system::now_unix_ms() - 5000,
+                is_playing: true, source: Source::System,
+            }));
+            let json = reqwest::get(&url).await.unwrap().json::<serde_json::Value>().await.unwrap();
+            assert_eq!(json["isPlaying"], true);
+            assert_eq!(json["positionMs"], json["durationMs"]);
+            assert_eq!(json["durationMs"], 200000);
+        }
+        h.modify(|s| {
+            let np = s.now_playing.as_mut().unwrap();
+            np.position_ms = 1000;
+            np.track.duration_ms = None;
+        });
+        let json = reqwest::get(&url).await.unwrap().json::<serde_json::Value>().await.unwrap();
+        assert!(json["positionMs"].as_u64().unwrap() >= 6000);
+        assert!(json["durationMs"].is_null());
+    }
+
+    #[test]
+    fn now_playing_text_is_one_readable_line() {
+        for (artist, title, expected) in [
+            ("", "Title", "Title"), ("  ", "Title", "Title"),
+            ("Artist", "Title", "Artist - Title"),
+            (" A\t B ", " Song\r\n title ", "A B - Song title"),
+            ("Artist", " \n ", ""),
+        ] {
+            let track = crate::model::Track { title: title.into(), artist: artist.into(), ..Default::default() };
+            assert_eq!(now_playing_line(&track), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn nowplaying_text_without_artist() {
+        let (hub, port, _sd) = boot().await;
+        hub.modify(|s| s.now_playing = Some(crate::model::NowPlaying {
+            track: crate::model::Track { title: "Song\nTitle".into(), ..Default::default() },
+            position_ms: 0, sampled_at: 0, is_playing: false, source: crate::model::Source::System,
+        }));
+        let response = reqwest::get(format!("http://127.0.0.1:{port}/nowplaying.txt")).await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.text().await.unwrap(), "Song Title");
+    }
+
+    #[tokio::test]
+    async fn nowplaying_endpoints_are_uncached_utf8_and_guarded() {
+        use crate::model::{NowPlaying, Source, Track};
+        let (h, port, _sd) = boot().await;
+        let c = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{port}");
+        for path in ["/nowplaying.txt", "/api/nowplaying"] {
+            let r = c.get(format!("{base}{path}")).send().await.unwrap();
+            assert_eq!(r.status(), 200);
+            assert_eq!(r.headers()["cache-control"], "no-store");
+            assert_eq!(r.text().await.unwrap(), if path.ends_with(".txt") { "" } else { "null" });
+            let r = c.get(format!("{base}{path}")).header("host", "evil.example").send().await.unwrap();
+            assert_eq!(r.status(), 403);
+        }
+        h.modify(|s| s.now_playing = Some(NowPlaying {
+            track: Track { title: "夜に駆ける".into(), artist: "A".into(), album: Some("Album".into()), duration_ms: Some(200000), art_url: None },
+            position_ms: 12000, sampled_at: 0, is_playing: false, source: Source::System,
+        }));
+        let r = c.get(format!("{base}/nowplaying.txt")).send().await.unwrap();
+        assert_eq!(r.headers()["content-type"], "text/plain; charset=utf-8");
+        assert_eq!(r.text().await.unwrap(), "A - 夜に駆ける");
+        let r = c.get(format!("{base}/api/nowplaying")).send().await.unwrap();
+        assert_eq!(r.headers()["content-type"], "application/json");
+        assert_eq!(r.json::<serde_json::Value>().await.unwrap(), serde_json::json!({
+            "title": "夜に駆ける", "artist": "A", "album": "Album", "isPlaying": false,
+            "positionMs": 12000, "durationMs": 200000,
+        }));
     }
 }

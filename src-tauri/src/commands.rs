@@ -25,6 +25,12 @@ pub fn apply_nudge(map: &mut HashMap<String, i32>, key: &str, delta: i32) -> i32
     v
 }
 
+/// Forget both kinds of saved adjustments for a song.
+pub fn forget_track_in(settings: &mut Settings, key: &str) {
+    settings.track_offsets_ms.remove(key);
+    settings.hidden_tracks.retain(|saved| saved != key);
+}
+
 /// Merge `patch` (partial camelCase JSON) onto `current`, recursing into objects.
 /// Fields the patch doesn't name are kept, so backend-side changes are never clobbered.
 pub fn apply_patch(current: &Settings, patch: serde_json::Value) -> Result<Settings, String> {
@@ -55,12 +61,67 @@ pub fn project_settings(s: &Settings, snap: &mut Snapshot) {
     snap.global_offset_ms = s.global_offset_ms;
     snap.show_plain_lyrics = s.show_plain_lyrics;
     snap.hide_when_idle = s.hide_when_idle;
+    snap.lyrics_hidden = snap.track_key.as_ref().is_some_and(|key| s.hidden_tracks.contains(key));
     snap.romanize = s.romanize;
     if !s.romanize.enabled {
         snap.roman = None;
         snap.roman_missing.clear();
     }
     snap.track_offset_ms = snap.track_key.as_ref().and_then(|k| s.track_offsets_ms.get(k)).copied().unwrap_or(0);
+}
+
+/// Roll back only the failed field, preserving other settings in a multi-field patch.
+fn apply_toggle(
+    store: &crate::settings::SettingsStore,
+    old: bool,
+    new: bool,
+    field: fn(&mut Settings) -> &mut bool,
+    effect: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    // Showing an enabled window must also restore it if it was hidden.
+    if (old != new || new)
+        && let Err(e) = effect() {
+            store.update(|s| *field(s) = old).map_err(err)?;
+            return Err(e);
+        }
+    Ok(())
+}
+
+/// Restore the persisted binding if its replacement could not be registered.
+fn apply_hotkey(
+    store: &crate::settings::SettingsStore,
+    old: &str,
+    new: &str,
+    retry: bool,
+    field: fn(&mut Settings) -> &mut String,
+    effect: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if (old != new || retry)
+        && let Err(e) = effect() {
+            store.update(|s| *field(s) = old.to_string()).map_err(err)?;
+            return Err(format!("Hotkey not available: {e}"));
+        }
+    Ok(())
+}
+
+fn collect_effect_errors(effects: impl IntoIterator<Item = Result<(), String>>) -> Result<(), String> {
+    let errors: Vec<_> = effects.into_iter().filter_map(Result::err).collect();
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+}
+
+fn apply_port_restart(
+    status: ServerStatus,
+    floating: bool,
+    reconnect: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let result = match status {
+        ServerStatus::Running { .. } => Ok(()),
+        ServerStatus::PortInUse { port } => Err(format!("Port {port} is already in use.")),
+        ServerStatus::Failed { message, .. } => Err(message),
+    };
+    result?;
+    if floating { reconnect()?; }
+    Ok(())
 }
 
 type Ctx<'a> = State<'a, Arc<AppCtx>>;
@@ -82,6 +143,7 @@ pub fn get_settings(ctx: Ctx<'_>) -> Settings {
 #[tauri::command]
 pub async fn update_settings(app: AppHandle, ctx: Ctx<'_>, patch: serde_json::Value) -> Result<Settings, String> {
     let old = ctx.settings.get();
+    let requested_hotkeys = ["hotkey", "nudgeEarlierHotkey", "nudgeLaterHotkey"].map(|key| patch.get(key).is_some());
     let mut bad = None;
     let new = ctx
         .settings
@@ -97,29 +159,36 @@ pub async fn update_settings(app: AppHandle, ctx: Ctx<'_>, patch: serde_json::Va
     if new.romanize != old.romanize || new.show_plain_lyrics != old.show_plain_lyrics {
         ctx.refresh_roman();
     }
-    if new.hotkey != old.hotkey
-        && let Err(e) = shell::register_hotkey(&app, Some(&old.hotkey), &new.hotkey) {
-            // Keep the old, working hotkey and report the problem.
-            let _ = shell::register_hotkey(&app, None, &old.hotkey);
-            ctx.settings.update(|s| s.hotkey = old.hotkey.clone()).map_err(err)?;
-            return Err(format!("Hotkey not available: {e}"));
-        }
+    use shell::HotkeyAction;
+    type HotkeyField = fn(&mut Settings) -> &mut String;
+    let bindings: [(&str, &str, HotkeyField, HotkeyAction); 3] = [
+        (&old.hotkey, &new.hotkey, |s| &mut s.hotkey, HotkeyAction::ToggleMode),
+        (&old.nudge_earlier_hotkey, &new.nudge_earlier_hotkey, |s| &mut s.nudge_earlier_hotkey, HotkeyAction::NudgeEarlier),
+        (&old.nudge_later_hotkey, &new.nudge_later_hotkey, |s| &mut s.nudge_later_hotkey, HotkeyAction::NudgeLater),
+    ];
+    let mut effects = Vec::new();
+    for ((old, new, field, action), retry) in bindings.into_iter().zip(requested_hotkeys) {
+        effects.push(apply_hotkey(&ctx.settings, old, new, retry, field, || shell::register_hotkey(&app, Some(old), new, action)));
+    }
     if new.start_with_windows != old.start_with_windows {
-        let al = app.autolaunch();
-        let r = if new.start_with_windows { al.enable() } else { al.disable() };
-        r.map_err(err)?;
+        effects.push(apply_toggle(&ctx.settings, old.start_with_windows, new.start_with_windows, |s| &mut s.start_with_windows, || {
+            let al = app.autolaunch();
+            if new.start_with_windows { al.enable() } else { al.disable() }.map_err(err)
+        }));
     }
     if new.floating_window != old.floating_window {
-        shell::floating_window(&app, new.floating_window, new.port).map_err(err)?;
+        effects.push(apply_toggle(&ctx.settings, old.floating_window, new.floating_window, |s| &mut s.floating_window, || {
+            shell::floating_window(&app, new.floating_window, new.port).map_err(err)
+        }));
     }
     if new.port != old.port {
-        ctx.restart_server(&app).await;
-        if new.floating_window {
-            let _ = shell::floating_window(&app, false, new.port);
-            let _ = shell::floating_window(&app, true, new.port);
-        }
+        let status = ctx.restart_server(&app).await;
+        effects.push(apply_port_restart(status, ctx.settings.get().floating_window, || {
+            shell::refresh_floating_window(&app, new.port).map_err(err)
+        }));
     }
-    Ok(new)
+    collect_effect_errors(effects)?;
+    Ok(ctx.settings.get())
 }
 
 #[tauri::command]
@@ -187,11 +256,26 @@ pub fn toggle_mode(ctx: Ctx<'_>) -> Result<Mode, String> {
 
 #[tauri::command]
 pub fn nudge_track_offset(ctx: Ctx<'_>, delta_ms: i32) -> Result<i32, String> {
+    nudge_track_offset_inner(&ctx, delta_ms)
+}
+
+pub fn nudge_track_offset_inner(ctx: &AppCtx, delta_ms: i32) -> Result<i32, String> {
     let Some(key) = ctx.hub.current().track_key else { return Ok(0) };
     let mut out = 0;
     ctx.settings.update(|s| out = apply_nudge(&mut s.track_offsets_ms, &key, delta_ms)).map_err(err)?;
     ctx.sync_settings();
     Ok(out)
+}
+
+pub fn forget_track_inner(ctx: &AppCtx, key: &str) -> Result<Settings, String> {
+    let settings = ctx.settings.update(|s| forget_track_in(s, key)).map_err(err)?;
+    ctx.sync_settings();
+    Ok(settings)
+}
+
+#[tauri::command]
+pub fn forget_track(ctx: Ctx<'_>, key: String) -> Result<Settings, String> {
+    forget_track_inner(&ctx, &key)
 }
 
 #[tauri::command]
@@ -210,6 +294,12 @@ pub async fn get_server_status(ctx: Ctx<'_>) -> Result<ServerStatus, String> {
 #[tauri::command]
 pub async fn restart_server(app: AppHandle, ctx: Ctx<'_>) -> Result<ServerStatus, String> {
     Ok(ctx.restart_server(&app).await)
+}
+
+#[tauri::command]
+pub async fn reload_lyrics(ctx: Ctx<'_>) -> Result<(), String> {
+    let track_key = ctx.hub.current().track_key.ok_or("Nothing is playing.")?;
+    ctx.playback_tx.send(crate::playback::PlaybackEvent::ReloadLyrics { track_key }).await.map_err(err)
 }
 
 #[tauri::command]
@@ -244,8 +334,11 @@ pub async fn list_system_fonts() -> Vec<String> {
 
 #[tauri::command]
 pub fn set_floating_window(app: AppHandle, ctx: Ctx<'_>, on: bool) -> Result<(), String> {
+    let old = ctx.settings.get();
     let s = ctx.settings.update(|s| s.floating_window = on).map_err(err)?;
-    shell::floating_window(&app, on, s.port).map_err(err)
+    apply_toggle(&ctx.settings, old.floating_window, on, |s| &mut s.floating_window, || {
+        shell::floating_window(&app, on, s.port).map_err(err)
+    })
 }
 
 /// Used by the panel to show the window when launched minimized.
@@ -260,6 +353,128 @@ pub fn show_main(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn forget_track_removes_both_adjustments_and_leaves_other_songs() {
+        let mut settings = Settings {
+            track_offsets_ms: HashMap::from([("a|b".into(), 100), ("c|d".into(), -200)]),
+            hidden_tracks: vec!["a|b".into(), "c|d".into()], ..Default::default()
+        };
+        let before = settings.clone();
+        forget_track_in(&mut settings, "unknown");
+        assert_eq!(settings, before);
+        forget_track_in(&mut settings, "a|b");
+        assert_eq!(settings.track_offsets_ms, HashMap::from([("c|d".into(), -200)]));
+        assert_eq!(settings.hidden_tracks, ["c|d"]);
+        let after = settings.clone();
+        forget_track_in(&mut settings, "a|b");
+        assert_eq!(settings, after);
+    }
+    #[test] fn port_restart_reconnects_only_enabled_windows_after_success() {
+        let mut calls = 0;
+        apply_port_restart(ServerStatus::Running { port: 9000 }, true, || { calls += 1; Ok(()) }).unwrap();
+        assert_eq!(calls, 1);
+        apply_port_restart(ServerStatus::Running { port: 9000 }, false, || panic!("disabled window")).unwrap();
+        for (status, expected) in [
+            (ServerStatus::PortInUse { port: 9000 }, "Port 9000 is already in use."),
+            (ServerStatus::Failed { port: 9000, message: "Denied".into() }, "Denied"),
+        ] {
+            assert_eq!(apply_port_restart(status, true, || { calls += 1; Ok(()) }), Err(expected.into()));
+            assert_eq!(calls, 1, "failed restart must not navigate");
+        }
+        assert_eq!(apply_port_restart(ServerStatus::Running { port: 9000 }, true,
+            || Err("Navigation failed".into())), Err("Navigation failed".into()));
+    }
+
+    #[test] fn effects_all_run_and_report_each_failure() {
+        let mut calls = Vec::new();
+        let effects = [Err("autostart failed".to_string()), Ok(()), Err("port failed".to_string())]
+            .into_iter().enumerate().map(|(i, result)| { calls.push(i); result });
+        assert_eq!(collect_effect_errors(effects), Err("autostart failed; port failed".into()));
+        assert_eq!(calls, [0, 1, 2]);
+        assert_eq!(collect_effect_errors([Ok(())]), Ok(()));
+    }
+
+    #[test] fn showing_an_enabled_floating_window_runs_the_effect_and_reports_failure() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.json");
+        let store = crate::settings::SettingsStore::load(path.clone());
+        store.update(|s| s.floating_window = true).unwrap();
+        let mut called = false;
+        let result = apply_toggle(&store, true, true, |s| &mut s.floating_window, || {
+            called = true;
+            Err("cannot show".into())
+        });
+        assert!(called);
+        assert_eq!(result, Err("cannot show".into()));
+        assert!(crate::settings::SettingsStore::load(path).get().floating_window);
+    }
+
+    #[test] fn failed_toggles_restore_persisted_value() {
+        for field in [
+            (|s: &mut Settings| &mut s.start_with_windows) as fn(&mut Settings) -> &mut bool,
+            |s: &mut Settings| &mut s.floating_window,
+        ] {
+            for old in [false, true] {
+                let d = tempfile::tempdir().unwrap();
+                let path = d.path().join("settings.json");
+                let store = crate::settings::SettingsStore::load(path.clone());
+                store.update(|s| { *field(s) = !old; s.global_offset_ms = 300; }).unwrap();
+                assert_eq!(apply_toggle(&store, old, !old, field, || Err("failed".into())), Err("failed".into()));
+                let mut loaded = crate::settings::SettingsStore::load(path).get();
+                assert_eq!(*field(&mut loaded), old);
+                assert_eq!(loaded.global_offset_ms, 300);
+            }
+        }
+    }
+    #[test] fn hidden_tracks_persist_and_project_without_changing_lyrics() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.json");
+        let store = crate::settings::SettingsStore::load(path.clone());
+        store.update(|s| *s = apply_patch(s, serde_json::json!({ "hiddenTracks": ["a|b", "a|b", ""] })).unwrap()).unwrap();
+        let settings = crate::settings::SettingsStore::load(path).get();
+        assert_eq!(serde_json::to_value(&settings).unwrap()["hiddenTracks"], serde_json::json!(["a|b"]));
+        let mut snap = Snapshot { track_key: Some("a|b".into()), lyrics: crate::lyrics::LyricsStatus::Ready(crate::model::LyricsResult::PlainOnly("words".into())), ..Default::default() };
+        let lyrics = snap.lyrics.clone();
+        project_settings(&settings, &mut snap);
+        assert_eq!(serde_json::to_value(&snap).unwrap()["lyricsHidden"], true);
+        assert_eq!(snap.lyrics, lyrics);
+        for key in [Some("other|song".into()), None, Some("a|b".into())] {
+            snap.track_key = key;
+            project_settings(&settings, &mut snap);
+            assert_eq!(serde_json::to_value(&snap).unwrap()["lyricsHidden"], snap.track_key.as_deref() == Some("a|b"));
+        }
+        project_settings(&Settings::default(), &mut snap);
+        assert_eq!(serde_json::to_value(&snap).unwrap()["lyricsHidden"], false);
+        assert_eq!(snap.lyrics, lyrics);
+    }
+    #[test] fn unchanged_hotkey_can_retry_a_failed_startup_registration() {
+        let d = tempfile::tempdir().unwrap();
+        let store = crate::settings::SettingsStore::load(d.path().join("settings.json"));
+        let mut called = false;
+        apply_hotkey(&store, "Ctrl+Alt+F7", "Ctrl+Alt+F7", true, |s| &mut s.nudge_earlier_hotkey, || {
+            called = true;
+            Ok(())
+        }).unwrap();
+        assert!(called);
+        apply_hotkey(&store, "Ctrl+Alt+F7", "Ctrl+Alt+F7", false, |s| &mut s.nudge_earlier_hotkey,
+            || panic!("unrelated settings must not retry shortcuts")).unwrap();
+    }
+
+    #[test] fn failed_hotkey_restores_saved_binding_and_keeps_other_settings() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.json");
+        let store = crate::settings::SettingsStore::load(path.clone());
+        store.update(|s| {
+            s.nudge_earlier_hotkey = "Ctrl+Alt+F7".into();
+            s.nudge_later_hotkey = "Ctrl+Alt+F8".into();
+            s.global_offset_ms = 250;
+        }).unwrap();
+        let r = apply_hotkey(&store, "Ctrl+Alt+F6", "Ctrl+Alt+F7", false, |s| &mut s.nudge_earlier_hotkey, || Err("conflict".into()));
+        assert_eq!(r, Err("Hotkey not available: conflict".into()));
+        let saved = crate::settings::SettingsStore::load(path).get();
+        assert_eq!(saved.nudge_earlier_hotkey, "Ctrl+Alt+F6");
+        assert_eq!(saved.nudge_later_hotkey, "Ctrl+Alt+F8");
+        assert_eq!(saved.global_offset_ms, 250);
+    }
     #[test] fn nudge_accumulates_and_clamps() {
         let mut m = HashMap::new();
         assert_eq!(apply_nudge(&mut m, "k", 100), 100);

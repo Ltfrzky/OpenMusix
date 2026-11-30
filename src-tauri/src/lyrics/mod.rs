@@ -39,6 +39,10 @@ impl LyricsService {
         self.cache.clear()
     }
 
+    pub fn invalidate(&self, key: &str) -> std::io::Result<()> {
+        self.cache.remove(key)
+    }
+
     /// Local override, then cache, then LRCLIB. Only successful lookups are cached.
     pub async fn resolve(&self, t: &Track) -> Result<LyricsResult, LyricsError> {
         if let Some(r) = local::find_local(&self.local_dir, t) {
@@ -114,6 +118,26 @@ mod tests {
         assert!(s.resolve(&song()).await.is_err());
         let n = std::fs::read_dir(d.path().join("cache")).map(|r| r.count()).unwrap_or(0);
         assert_eq!(n, 0);
+    }
+
+    #[tokio::test]
+    async fn multi_artist_network_errors_at_each_step_are_not_cached() {
+        use wiremock::matchers::query_param;
+        for fail_at in 0..3 {
+            let m = MockServer::start().await;
+            Mock::given(method("GET")).and(path("/api/get"))
+                .respond_with(ResponseTemplate::new(if fail_at == 0 { 503 } else { 404 })).expect(1).mount(&m).await;
+            Mock::given(method("GET")).and(path("/api/search")).and(query_param("artist_name", "Artist, Guest"))
+                .respond_with(ResponseTemplate::new(if fail_at == 1 { 503 } else { 200 }).set_body_string("[]"))
+                .expect(if fail_at == 0 { 0 } else { 1 }).mount(&m).await;
+            Mock::given(method("GET")).and(path("/api/search")).and(query_param("artist_name", "Artist"))
+                .respond_with(ResponseTemplate::new(503)).expect(if fail_at == 2 { 1 } else { 0 }).mount(&m).await;
+            let d = tempfile::tempdir().unwrap();
+            let service = svc(d.path(), &m.uri());
+            let track = Track { artist: "Artist, Guest".into(), ..song() };
+            assert!(service.resolve(&track).await.is_err());
+            assert!(service.cache.get(&track_key(&track), track.duration_ms, SystemTime::now()).is_none());
+        }
     }
 
     #[tokio::test]

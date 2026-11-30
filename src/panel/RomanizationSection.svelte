@@ -19,8 +19,9 @@
     return () => offs.forEach((o) => o.then((un) => un()).catch(() => {}));
   });
 
-  function save(patch: Partial<Settings["romanize"]>) {
-    return onSave({ romanize: { ...settings.romanize, ...patch } });
+  let saveError: string | null = $state(null);
+  async function save(patch: Partial<Settings["romanize"]>) {
+    saveError = await onSave({ romanize: { ...settings.romanize, ...patch } });
   }
 
   async function act(id: RomanLang, fn: (id: RomanLang) => Promise<void>) {
@@ -50,6 +51,7 @@
     <h2>Romanization</h2>
     <p class="hint">Shows Chinese as pinyin, Japanese as romaji and Korean in Latin letters. Readings can be wrong for words with several pronunciations.</p>
   </header>
+  {#if saveError}<p class="hint err" role="alert">{saveError}</p>{/if}
   <label class="switch">
     <span>Romanize Chinese, Japanese and Korean lyrics</span>
     <input type="checkbox" checked={settings.romanize.enabled} onchange={(e) => save({ enabled: e.currentTarget.checked })} />
@@ -77,7 +79,7 @@
               <button class="btn" onclick={() => install(p.id)}><span class="icon">download</span>Download</button>
             {:else if p.state === "installing"}
               <span class="pct">{p.pct}%</span>
-              <button class="btn ghost" onclick={() => api.cancelPackInstall(p.id)}>Cancel</button>
+              <button class="btn ghost" onclick={() => act(p.id, api.cancelPackInstall)}>Cancel</button>
             {:else if p.state === "installed"}
               <button class="btn ghost" onclick={() => act(p.id, api.removePack)}>Remove</button>
             {:else if p.state === "updateAvailable"}

@@ -2,7 +2,28 @@
   import type { RomanLang, Snapshot } from "../lib/types";
   import { api } from "./api";
 
-  let { snapshot, artBase }: { snapshot: Snapshot | null; artBase: string } = $props();
+  let { snapshot, artBase, onHide }: {
+    snapshot: Snapshot | null;
+    artBase: string;
+    onHide?: (hidden: boolean) => Promise<string | null>;
+  } = $props();
+
+  let hiding = $state(false);
+  let hideError: string | null = $state(null);
+  async function hide(input: HTMLInputElement) {
+    if (!onHide) return;
+    const hidden = input.checked;
+    hiding = true;
+    hideError = null;
+    try {
+      hideError = await onHide(hidden);
+    } catch (e) {
+      hideError = String(e);
+    } finally {
+      if (hideError) input.checked = snapshot?.lyricsHidden ?? false;
+      hiding = false;
+    }
+  }
 
   const LANG: Record<RomanLang, string> = { zh: "Chinese", ja: "Japanese", ko: "Korean" };
   const missing = $derived(snapshot?.nowPlaying && snapshot.romanize.enabled ? snapshot.romanMissing : []);
@@ -17,6 +38,26 @@
       installError = String(e);
     } finally {
       installing = null;
+    }
+  }
+
+  let reloadError: string | null = $state(null);
+  let reloading = $state(false);
+  const trackKey = $derived(snapshot?.trackKey);
+  $effect(() => {
+    trackKey;
+    reloadError = null;
+  });
+  async function reload() {
+    const requestedTrack = trackKey;
+    reloading = true;
+    reloadError = null;
+    try {
+      await api.reloadLyrics();
+    } catch (e) {
+      if (trackKey === requestedTrack) reloadError = String(e);
+    } finally {
+      reloading = false;
     }
   }
 
@@ -55,11 +96,18 @@
       {/if}
       {#if lyricsChip}
         <span class="chip {lyricsChip.tone}">{lyricsChip.label}</span>
+        <button class="btn" disabled={reloading || snapshot?.lyrics.status === "loading"} onclick={reload}>Reload</button>
       {/if}
     </div>
     {#if np}
+      {#if reloadError}<p class="roman-hint err">{reloadError}</p>{/if}
       <h1 class="title">{np.track.title}</h1>
       <p class="artist">{np.track.artist}{np.track.album ? ` · ${np.track.album}` : ""}</p>
+      <label class="roman-hint">
+        <input type="checkbox" checked={snapshot?.lyricsHidden ?? false} disabled={hiding || !onHide || !snapshot?.trackKey} onchange={(e) => hide(e.currentTarget)} />
+        Hide lyrics for this song
+      </label>
+      {#if hideError}<p class="roman-hint err" role="alert">{hideError}</p>{/if}
       {#each missing as id (id)}
         <p class="roman-hint">
           This song is in {LANG[id]}. Install the {LANG[id]} pack to romanize it.

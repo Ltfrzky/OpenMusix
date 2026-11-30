@@ -1,5 +1,5 @@
 //! Optional Spotify Web API poller (currently-playing), used to refine timing.
-use super::{system::now_unix_ms, PlaybackEvent, SourceSnapshot};
+use super::{system::{changed_beyond_drift, now_unix_ms}, PlaybackEvent, SourceSnapshot};
 use crate::model::Track;
 use crate::spotify_auth::{AuthError, SpotifyAuth};
 use serde::Deserialize;
@@ -115,6 +115,19 @@ async fn poll_once(http: &reqwest::Client, token: &str) -> Poll {
     }
 }
 
+/// Keep the last published sample as the drift baseline; small errors must not accumulate unseen.
+async fn publish_poll(
+    last: &mut Option<Option<SourceSnapshot>>,
+    snap: Option<SourceSnapshot>,
+    tx: &mpsc::Sender<PlaybackEvent>,
+) -> bool {
+    if last.as_ref().is_none_or(|old| changed_beyond_drift(old.as_ref(), snap.as_ref())) {
+        *last = Some(snap.clone());
+        return tx.send(PlaybackEvent::Spotify(snap)).await.is_ok();
+    }
+    true
+}
+
 /// Poll forever while connected. `client_id` is read fresh each round (Settings may change it).
 pub async fn run_poller(
     auth: Arc<SpotifyAuth>,
@@ -151,11 +164,8 @@ pub async fn run_poller(
                 }
                 match res {
                     Poll::Ok(snap) => {
-                        if last.as_ref() != Some(&snap) {
-                            last = Some(snap.clone());
-                            if tx.send(PlaybackEvent::Spotify(snap)).await.is_err() {
-                                return;
-                            }
+                        if !publish_poll(&mut last, snap, &tx).await {
+                            return;
                         }
                     }
                     Poll::RateLimited(s) => retry_after = Some(s),
@@ -223,5 +233,27 @@ mod tests {
         assert_eq!(next_poll_delay(true, None), Duration::from_secs(2));
         assert_eq!(next_poll_delay(false, None), Duration::from_secs(10));
         assert_eq!(next_poll_delay(true, Some(30)), Duration::from_secs(30));
+    }
+
+    #[tokio::test]
+    async fn normal_progress_is_not_sent_but_seek_is() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut last = None;
+        let first = parse_currently_playing(200, TRACK, 5000);
+        assert!(publish_poll(&mut last, first.clone(), &tx).await);
+        let mut next = first.unwrap();
+        next.sampled_at += 2000;
+        next.position_ms += 2000;
+        assert!(publish_poll(&mut last, Some(next.clone()), &tx).await);
+        assert!(matches!(rx.try_recv().unwrap(), PlaybackEvent::Spotify(Some(_))));
+        assert!(rx.try_recv().is_err());
+        next.sampled_at += 2000;
+        next.position_ms += 20000;
+        assert!(publish_poll(&mut last, Some(next), &tx).await);
+        assert!(matches!(rx.try_recv().unwrap(), PlaybackEvent::Spotify(Some(_))));
+        assert!(publish_poll(&mut last, None, &tx).await);
+        assert_eq!(rx.try_recv().unwrap(), PlaybackEvent::Spotify(None));
+        assert!(publish_poll(&mut last, None, &tx).await);
+        assert!(rx.try_recv().is_err());
     }
 }

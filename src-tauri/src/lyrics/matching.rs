@@ -30,7 +30,7 @@ fn artist_key(artist: &str) -> String {
 }
 
 /// True when `r` may be shown for `q`. See the plan's Task 4 guard rules.
-pub fn passes_guard(q: &Track, r: &LrclibRecord, from_search: bool) -> bool {
+pub fn passes_guard(q: &Track, r: &LrclibRecord, _from_search: bool) -> bool {
     let qt = title_key(&q.title, &q.artist);
     let rt = title_key(&r.track_name, &r.artist_name);
     let qa = artist_key(&q.artist);
@@ -40,10 +40,7 @@ pub fn passes_guard(q: &Track, r: &LrclibRecord, from_search: bool) -> bool {
             if (r.duration * 1000.0 - d as f64).abs() > DURATION_TOLERANCE_MS {
                 return false;
             }
-            if from_search {
-                return qt == rt && !qa.is_empty() && !ra.is_empty() && (qa.contains(&ra) || ra.contains(&qa));
-            }
-            true
+            qt == rt && !qa.is_empty() && !ra.is_empty() && (qa.contains(&ra) || ra.contains(&qa))
         }
         None => qt == rt && qa == ra,
     }
@@ -86,6 +83,13 @@ pub(crate) mod tests {
     #[test] fn unknown_duration_needs_exact_names() {
         assert!(passes_guard(&trk("Song (Official Video)", "ArtistVEVO", None), &rec("Song", "Artist", 999.0), false));
         assert!(!passes_guard(&trk("Song", "Artist", None), &rec("Song 2", "Artist", 200.0), false));
+    }
+    #[test] fn get_requires_names_with_known_duration() {
+        let q = trk("Song", "Artist", Some(200_000));
+        assert!(!passes_guard(&q, &rec("Other", "Artist", 200.0), false));
+        assert!(!passes_guard(&q, &rec("Song", "Someone Else", 200.0), false));
+        assert!(!passes_guard(&q, &rec("Song", "", 200.0), false));
+        assert!(passes_guard(&q, &rec("Song", "Artist, Guest", 200.0), false));
     }
     #[test] fn search_requires_title_match() { assert!(!passes_guard(&trk("Song", "A", Some(200_000)), &rec("Other", "A", 200.0), true)); }
     #[test] fn search_artist_containment() {

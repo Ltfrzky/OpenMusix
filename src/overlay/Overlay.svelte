@@ -12,7 +12,8 @@
     preview = false,
     artBase = "",
     fit = false,
-  }: { snapshot: Snapshot | null; pinnedMode?: Mode; preview?: boolean; artBase?: string; fit?: boolean } = $props();
+    disconnected = false,
+  }: { snapshot: Snapshot | null; pinnedMode?: Mode; preview?: boolean; artBase?: string; fit?: boolean; disconnected?: boolean } = $props();
 
   const clock = new PlaybackClock();
   let index = $state(-1);
@@ -30,7 +31,18 @@
   const mode: Mode = $derived(pinnedMode ?? snapshot?.mode ?? "focus");
   const style = $derived(snapshot ? snapshot.styles[mode] : null);
   const np = $derived(snapshot?.nowPlaying ?? null);
-  const result = $derived(snapshot?.lyrics.status === "ready" ? snapshot.lyrics.result : null);
+  const paused = $derived(np !== null && !np.isPlaying);
+  const trackKey = $derived(snapshot?.trackKey);
+  let pausedLong = $state(false);
+  $effect(() => {
+    // A new song starts its own pause grace period; ordinary snapshots don't reset it.
+    trackKey;
+    pausedLong = false;
+    if (!paused) return;
+    const timer = setTimeout(() => (pausedLong = true), 5000);
+    return () => clearTimeout(timer);
+  });
+  const result = $derived(!snapshot?.lyricsHidden && snapshot?.lyrics.status === "ready" ? snapshot.lyrics.result : null);
   const lines: LyricLine[] = $derived(result?.kind === "synced" ? result.value : []);
 
   /** One short status line under the song info, or null when lyrics are on screen. */
@@ -52,20 +64,21 @@
   $effect(() => {
     const s = snapshot;
     const ls = lines;
+    const animate = !!s?.nowPlaying?.isPlaying && ls.length > 0 && !disconnected;
     let id = 0;
     const loop = () => {
-      index = s && ls.length ? currentLineIndex(ls, effectivePosition(clock, Date.now(), s.globalOffsetMs, s.trackOffsetMs)) : -1;
-      id = raf(loop);
+      index = s?.nowPlaying && ls.length ? currentLineIndex(ls, effectivePosition(clock, Date.now(), s.globalOffsetMs, s.trackOffsetMs)) : -1;
+      if (animate) id = raf(loop);
     };
     loop();
     return () => caf(id);
   });
 </script>
 
-{#if snapshot && style && !(np === null && snapshot.hideWhenIdle)}
+{#if snapshot && style && !(snapshot.hideWhenIdle && (np === null || (!preview && pausedLong)))}
   <div
     class="om-root"
-    class:idle={np === null}
+    class:idle={disconnected || np === null}
     class:paused={np !== null && !np.isPlaying}
     class:preview
     style={cssText(styleVars(style, { fit }))}

@@ -29,6 +29,8 @@ pub enum PlaybackEvent {
     /// The OS media session.
     System(Option<SourceSnapshot>),
     Spotify(Option<SourceSnapshot>),
+    /// Retry lyrics only if this track is still current when the request is handled.
+    ReloadLyrics { track_key: String },
 }
 
 /// Start the OS media source for this platform. It sends `PlaybackEvent::System` on change.

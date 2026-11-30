@@ -4,7 +4,7 @@
   import { BUNDLED_FONTS, PRESETS } from "../lib/presets";
   import { api } from "./api";
 
-  let { mode, style, onChange }: { mode: Mode; style: Style; onChange: (s: Style) => void } = $props();
+  let { mode, liveMode, style, onModeChange, onChange }: { mode: Mode; liveMode: Mode; style: Style; onModeChange: (m: Mode) => void; onChange: (s: Style) => void } = $props();
 
   let systemFonts: string[] = $state([]);
   onMount(async () => {
@@ -37,8 +37,14 @@
 <section class="card">
   <header>
     <h2>Look · {mode === "focus" ? "Focus" : "Widget"}</h2>
-    <p class="hint">Changes apply to the live overlay right away.</p>
+    <p class="hint">{mode === liveMode ? "Changes apply to the live overlay right away." : `Applies to ${mode === "focus" ? "Focus" : "Widget"} sources; the live layout is ${liveMode === "focus" ? "Focus" : "Widget"}.`}</p>
   </header>
+
+  <div class="seg" role="tablist" aria-label="Edit layout style">
+    {#each ["focus", "widget"] as m}
+      <button role="tab" aria-selected={mode === m} class:active={mode === m} onclick={() => onModeChange(m as Mode)}>{m === "focus" ? "Focus" : "Widget"}</button>
+    {/each}
+  </div>
 
   <div class="presets">
     {#each Object.keys(PRESETS) as id (id)}
@@ -131,6 +137,9 @@
 </script>
 
 <style>
+  [role="tablist"] {
+    margin-bottom: var(--sp-4);
+  }
   .presets {
     display: grid;
     grid-template-columns: repeat(3, 1fr);

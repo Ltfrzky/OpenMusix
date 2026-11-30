@@ -1,9 +1,13 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import type { Mode } from "../lib/types";
   import { obsUrl, tiktokUrl } from "./obsUrl";
 
   let { port }: { port: number } = $props();
   let copied: string | null = $state(null);
+  let copyError = $state(false);
+  let fallback = $state("");
+  let fallbackInput: HTMLInputElement | undefined = $state();
   const tiktok = $derived(tiktokUrl(port));
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -14,10 +18,21 @@
   ];
 
   async function copy(id: string, url: string) {
-    await navigator.clipboard.writeText(url);
-    copied = id;
+    copied = null;
+    copyError = false;
+    fallback = "";
     clearTimeout(timer);
-    timer = setTimeout(() => (copied = null), 1600);
+    try {
+      await navigator.clipboard.writeText(url);
+      copied = id;
+      timer = setTimeout(() => (copied = null), 1600);
+    } catch {
+      copyError = true;
+      fallback = url;
+      await tick();
+      fallbackInput?.focus();
+      fallbackInput?.select();
+    }
   }
 </script>
 
@@ -66,6 +81,28 @@
       </button>
     </li>
   </ul>
+  <header class="sub">
+    <h2>Now playing</h2>
+    <p class="hint">Plain text for URL readers, JSON for bots. Empty text and JSON null when idle.</p>
+  </header>
+  <ul>
+    {#each [{ id: "text", path: "/nowplaying.txt" }, { id: "JSON", path: "/api/nowplaying" }] as r (r.id)}
+      {@const url = `http://127.0.0.1:${port}${r.path}`}
+      <li>
+        <div class="txt">
+          <span class="label">Now playing · {r.id}</span>
+          <span class="url">{url.replace("http://", "")}</span>
+        </div>
+        <button class="btn" onclick={() => copy(r.id, url)} aria-label="Copy now playing {r.id} URL">
+          <span class="icon">{copied === r.id ? "check" : "content_copy"}</span>
+        </button>
+      </li>
+    {/each}
+  </ul>
+  {#if copyError}
+    <p class="hint err" role="alert">Copy failed. Press Ctrl+C to copy the selected URL.</p>
+    <input aria-label="URL to copy" readonly value={fallback} bind:this={fallbackInput} />
+  {/if}
 </section>
 
 <style>

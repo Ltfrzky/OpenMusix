@@ -71,12 +71,23 @@ pub fn run() {
                 roman,
                 packs,
             });
+            {
+                let lyrics = ctx.lyrics.clone();
+                tauri::async_runtime::spawn_blocking(move || { lyrics.cache.prune(std::time::SystemTime::now()); });
+            }
             ctx.sync_settings();
             app.manage(ctx.clone());
 
             let s = ctx.settings.get();
-            if let Err(e) = shell::register_hotkey(&handle, None, &s.hotkey) {
-                tracing::warn!("hotkey {} unavailable: {e}", s.hotkey);
+            use shell::HotkeyAction;
+            for (key, action) in [
+                (&s.hotkey, HotkeyAction::ToggleMode),
+                (&s.nudge_earlier_hotkey, HotkeyAction::NudgeEarlier),
+                (&s.nudge_later_hotkey, HotkeyAction::NudgeLater),
+            ] {
+                if let Err(e) = shell::register_hotkey(&handle, None, key, action) {
+                    tracing::warn!("hotkey {key} unavailable: {e}");
+                }
             }
             shell::setup_tray(&handle)?;
             if s.floating_window {
@@ -140,9 +151,11 @@ pub fn run() {
             commands::toggle_mode,
             commands::nudge_track_offset,
             commands::reset_track_offset,
+            commands::forget_track,
             commands::get_server_status,
             commands::restart_server,
             commands::clear_lyrics_cache,
+            commands::reload_lyrics,
             commands::open_lyrics_folder,
             commands::list_system_fonts,
             commands::set_floating_window,

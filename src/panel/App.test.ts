@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/svelte";
+import type { Snapshot } from "../lib/types";
 import { PRESETS } from "../lib/presets";
 
 const order: string[] = [];
 let releaseListen: () => void = () => {};
+let receiveSnapshot: (s: Snapshot) => void;
 const settings = {
-  port: 7878, hotkey: "Ctrl+Alt+L", mode: "widget", globalOffsetMs: 0, trackOffsetsMs: { "a|b": 300 },
+  port: 7878, hotkey: "Ctrl+Alt+L", nudgeEarlierHotkey: "", nudgeLaterHotkey: "", mode: "widget", globalOffsetMs: 0, trackOffsetsMs: { "a|b": 300 }, hiddenTracks: ["other|song"],
   styles: { focus: PRESETS.spotlight, widget: PRESETS.glass }, showPlainLyrics: false, hideWhenIdle: false,
   startWithWindows: false, minimizeToTray: true, floatingWindow: false, spotifyClientId: null,
   romanize: { enabled: false, display: "below" },
@@ -18,18 +20,25 @@ vi.mock("./api", () => ({
     getSettings: vi.fn(async () => { order.push("getSettings"); return settings; }),
     serverStatus: vi.fn(async () => { order.push("serverStatus"); return { state: "running", port: 7878 }; }),
     systemFonts: vi.fn(async () => []),
+    spotifyStatus: vi.fn(async () => ({ connected: false })),
+    listPacks: vi.fn(async () => []),
     updateSettings: (p: object) => updateSettings(p),
     setMode: vi.fn(async () => {}),
+    forgetTrack: vi.fn(async () => ({ ...settings, trackOffsetsMs: {} })),
   },
-  onSnapshot: vi.fn(() => new Promise<() => void>((r) => { releaseListen = () => { order.push("listening"); r(() => {}); }; })),
+  onSnapshot: vi.fn((cb: (s: Snapshot) => void) => { receiveSnapshot = cb; return new Promise<() => void>((r) => { releaseListen = () => { order.push("listening"); r(() => {}); }; }); }),
   onServerStatus: vi.fn(async () => () => {}),
+  onSpotifyStatus: vi.fn(async () => () => {}),
+  onPackProgress: vi.fn(async () => () => {}),
+  onPacksChanged: vi.fn(async () => () => {}),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => 0) }));
 (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
 import App from "./App.svelte";
+import { api } from "./api";
 
-beforeEach(() => { order.length = 0; updateSettings.mockClear(); });
-afterEach(() => cleanup());
+beforeEach(() => { order.length = 0; updateSettings.mockReset().mockImplementation(async (patch: object) => ({ ...settings, ...patch })); });
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 
 test("snapshot is fetched only after the event listener is registered", async () => {
@@ -51,4 +60,262 @@ test("moving a control sends only that field, never a stale full settings object
   await tick(250);
   expect(updateSettings).toHaveBeenCalledTimes(1);
   expect(updateSettings).toHaveBeenCalledWith({ globalOffsetMs: 500 });
+});
+
+
+test.each([false, true])("an older save reply preserves a newer edit (already sent: %s)", async (sent) => {
+  vi.useFakeTimers();
+  let resolve!: (value: typeof settings) => void;
+  updateSettings.mockImplementationOnce(() => new Promise((r) => { resolve = r; }));
+  const { container } = render(App);
+  releaseListen();
+  await vi.advanceTimersByTimeAsync(10);
+  const slider = container.querySelector("#global") as HTMLInputElement;
+  await fireEvent.input(slider, { target: { value: "500" } });
+  await vi.advanceTimersByTimeAsync(150);
+  await fireEvent.input(slider, { target: { value: "900" } });
+  if (sent) await vi.advanceTimersByTimeAsync(150);
+  resolve({ ...settings, globalOffsetMs: 500 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(slider.value).toBe("900");
+  expect(container.querySelector("output")?.textContent).toBe("+900 ms");
+  await vi.advanceTimersByTimeAsync(150);
+  expect(updateSettings).toHaveBeenLastCalledWith({ globalOffsetMs: 900 });
+});
+
+
+test("failed mode changes show an error and preserve the previous mode", async () => {
+  vi.mocked(api.setMode).mockRejectedValueOnce("Mode unavailable");
+  const { getByRole } = render(App);
+  releaseListen();
+  await tick();
+  await fireEvent.click(getByRole("radio", { name: /Focus/ }));
+  expect(getByRole("alert").textContent).toBe("Mode unavailable");
+  expect(getByRole("radio", { name: /Widget/ }).getAttribute("aria-checked")).toBe("true");
+});
+
+
+test("hide toggle saves only hidden track keys and can restore the song", async () => {
+  const { getByRole } = render(App);
+  releaseListen();
+  await tick();
+  const snapshot: Snapshot = {
+    nowPlaying: { track: { title: "Song", artist: "Artist", album: null, durationMs: 200000, artUrl: null }, positionMs: 0, sampledAt: Date.now(), isPlaying: true, source: "system" },
+    lyrics: { status: "ready", result: { kind: "notFound" } }, trackKey: "artist|song", mode: "focus",
+    styles: settings.styles, globalOffsetMs: 0, trackOffsetMs: 0, lyricsHidden: false,
+    showPlainLyrics: false, hideWhenIdle: false, romanize: { enabled: false, display: "below" }, roman: null, romanMissing: [],
+  };
+  receiveSnapshot(snapshot);
+  await tick();
+  await fireEvent.click(getByRole("checkbox", { name: "Hide lyrics for this song" }));
+  expect(updateSettings).toHaveBeenLastCalledWith({ hiddenTracks: ["other|song", "artist|song"] });
+  receiveSnapshot({ ...snapshot, lyricsHidden: true });
+  await tick();
+  await fireEvent.click(getByRole("checkbox", { name: "Hide lyrics for this song" }));
+  expect(updateSettings).toHaveBeenLastCalledWith({ hiddenTracks: ["other|song"] });
+});
+
+test("style tabs preview and edit independently of the live layout", async () => {
+  vi.useFakeTimers();
+  vi.mocked(api.setMode).mockClear();
+  const { getByRole, getByText, container } = render(App);
+  releaseListen();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(getByText("Changes apply to the live overlay right away.")).toBeTruthy();
+  expect(getByRole("tab", { name: "Widget" }).getAttribute("aria-selected")).toBe("true");
+  await fireEvent.click(getByRole("tab", { name: "Focus" }));
+  expect(container.querySelector(".monitor .source.focus")).toBeTruthy();
+  expect(getByRole("radio", { name: /Widget/ }).getAttribute("aria-checked")).toBe("true");
+  receiveSnapshot({
+    nowPlaying: null, trackKey: null, mode: "focus", styles: settings.styles,
+    lyrics: { status: "loading" }, globalOffsetMs: 0, trackOffsetMs: 0,
+    lyricsHidden: false, showPlainLyrics: false, hideWhenIdle: false,
+    romanize: { enabled: false, display: "below" }, roman: null, romanMissing: [],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  await fireEvent.click(getByRole("tab", { name: "Widget" }));
+  expect(container.querySelector(".monitor .source.widget")).toBeTruthy();
+  expect(getByText("Applies to Widget sources; the live layout is Focus.")).toBeTruthy();
+  await fireEvent.input(getByRole("heading", { name: "Look · Widget" }).closest("section")!.querySelector("input[type=range]")!, { target: { value: "36" } });
+  await vi.advanceTimersByTimeAsync(150);
+  expect(updateSettings).toHaveBeenLastCalledWith({ styles: { focus: settings.styles.focus, widget: { ...settings.styles.widget, fontSizePx: 36, preset: "custom" } } });
+  expect(api.setMode).not.toHaveBeenCalled();
+  expect(getByRole("radio", { name: /Focus/ }).getAttribute("aria-checked")).toBe("true");
+});
+
+
+function liveSnapshot(mode: "focus" | "widget" = "widget"): Snapshot {
+  return {
+    nowPlaying: null, trackKey: null, mode, styles: settings.styles,
+    lyrics: { status: "loading" }, globalOffsetMs: 0, trackOffsetMs: 0,
+    lyricsHidden: false, showPlainLyrics: false, hideWhenIdle: false,
+    romanize: { enabled: false, display: "below" }, roman: null, romanMissing: [],
+  };
+}
+
+test("mode changes are optimistic and roll back with a live snapshot", async () => {
+  let reject!: (error: string) => void;
+  vi.mocked(api.setMode).mockImplementationOnce(() => new Promise((_, r) => { reject = r; }));
+  const { getByRole } = render(App);
+  releaseListen();
+  await tick();
+  receiveSnapshot(liveSnapshot());
+  await tick();
+  await fireEvent.click(getByRole("radio", { name: /Focus/ }));
+  expect(getByRole("radio", { name: /Focus/ }).getAttribute("aria-checked")).toBe("true");
+  reject("Mode unavailable");
+  await tick();
+  expect(getByRole("radio", { name: /Widget/ }).getAttribute("aria-checked")).toBe("true");
+  expect(getByRole("alert").textContent).toBe("Mode unavailable");
+});
+
+test("successful mode replies preserve a newer server snapshot", async () => {
+  let resolve!: () => void;
+  vi.mocked(api.setMode).mockImplementationOnce(() => new Promise<void>((r) => { resolve = r; }));
+  const { getByRole } = render(App);
+  releaseListen();
+  await tick();
+  receiveSnapshot(liveSnapshot());
+  await tick();
+  await fireEvent.click(getByRole("radio", { name: /Focus/ }));
+  receiveSnapshot(liveSnapshot("focus"));
+  await tick();
+  receiveSnapshot(liveSnapshot("widget"));
+  await tick();
+  resolve();
+  await tick();
+  expect(getByRole("radio", { name: /Widget/ }).getAttribute("aria-checked")).toBe("true");
+});
+
+test("successful mode change does not flicker back before the server snapshot arrives", async () => {
+  let resolve!: () => void;
+  vi.mocked(api.setMode).mockImplementationOnce(() => new Promise<void>((r) => { resolve = r; }));
+  const { getByRole } = render(App);
+  releaseListen();
+  await tick();
+  receiveSnapshot(liveSnapshot());
+  await tick();
+  await fireEvent.click(getByRole("radio", { name: /Focus/ }));
+  resolve();
+  await tick();
+  expect(getByRole("radio", { name: /Focus/ }).getAttribute("aria-checked")).toBe("true");
+});
+
+test("inline save errors appear once and do not follow users to Live", async () => {
+  updateSettings.mockRejectedValueOnce("Port unavailable");
+  const { getByRole, getByLabelText, getAllByText, queryByText } = render(App);
+  releaseListen();
+  await tick();
+  await fireEvent.click(getByRole("button", { name: "settingsSettings" }));
+  await fireEvent.input(getByLabelText("Local port"), { target: { value: "9000" } });
+  await fireEvent.click(getByRole("button", { name: "Apply" }));
+  await tick();
+  expect(getAllByText("Port unavailable")).toHaveLength(1);
+  await fireEvent.click(getByRole("button", { name: "sensorsLive" }));
+  expect(queryByText("Port unavailable")).toBeNull();
+});
+
+test.each(["floating", "debounce"])("ignored %s save errors reach the global banner", async (path) => {
+  vi.useFakeTimers();
+  updateSettings.mockRejectedValueOnce("Save unavailable");
+  const { getByRole, container } = render(App);
+  releaseListen();
+  await vi.advanceTimersByTimeAsync(10);
+  if (path === "floating") await fireEvent.click(getByRole("button", { name: /Show read-along/ }));
+  else await fireEvent.input(container.querySelector("#global")!, { target: { value: "500" } });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(getByRole("alert").textContent).toBe("Save unavailable");
+});
+
+
+test("settings toggle failures remain inline", async () => {
+  updateSettings.mockRejectedValueOnce("Autostart unavailable");
+  const { getByRole, getByLabelText, getAllByText, queryByText } = render(App);
+  releaseListen();
+  await tick();
+  await fireEvent.click(getByRole("button", { name: "settingsSettings" }));
+  await fireEvent.click(getByLabelText("Start at login"));
+  await tick();
+  expect(getAllByText("Autostart unavailable")).toHaveLength(1);
+  await fireEvent.click(getByRole("button", { name: "sensorsLive" }));
+  expect(queryByText("Autostart unavailable")).toBeNull();
+});
+
+
+test("saved song removal updates the settings card through the dedicated command", async () => {
+  const { getByRole, queryByRole } = render(App);
+  releaseListen();
+  await tick();
+  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  await fireEvent.click(getByRole("button", { name: "Forget a - b" }));
+  expect(api.forgetTrack).toHaveBeenCalledWith("a|b");
+  expect(queryByRole("button", { name: "Forget a - b" })).toBeNull();
+  expect(getByRole("button", { name: "Forget other - song" })).toBeTruthy();
+  expect(updateSettings).not.toHaveBeenCalled();
+});
+
+test("opening Settings refreshes songs saved since startup", async () => {
+  const { getByRole } = render(App);
+  releaseListen();
+  await tick();
+  vi.mocked(api.getSettings).mockResolvedValueOnce({ ...settings, trackOffsetsMs: { "fresh|song": 200 } } as Awaited<ReturnType<typeof api.getSettings>>);
+  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  expect(getByRole("button", { name: "Forget fresh - song" })).toBeTruthy();
+});
+
+
+test.each(["refresh", "save"])("an older %s cannot restore a song just forgotten", async (source) => {
+  const { getByRole, queryByRole } = render(App);
+  releaseListen();
+  await tick();
+  let resolve!: () => void;
+  if (source === "refresh") vi.mocked(api.getSettings).mockImplementationOnce(() => new Promise((done) => { resolve = () => done(settings as Awaited<ReturnType<typeof api.getSettings>>); }));
+  else {
+    updateSettings.mockImplementationOnce(() => new Promise((done) => { resolve = () => done(settings); }));
+    await fireEvent.click(getByRole("button", { name: /Show read-along/ }));
+  }
+  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  await fireEvent.click(getByRole("button", { name: "Forget a - b" }));
+  resolve();
+  await tick();
+  expect(queryByRole("button", { name: "Forget a - b" })).toBeNull();
+});
+
+
+test.each([false, true])("overlapping forgets remove both songs (newest reply first: %s)", async (newestFirst) => {
+  type Saved = Awaited<ReturnType<typeof api.getSettings>>;
+  let resolveA!: (saved: Saved) => void;
+  let resolveB!: (saved: Saved) => void;
+  vi.mocked(api.forgetTrack)
+    .mockImplementationOnce(() => new Promise((done) => { resolveA = done; }))
+    .mockImplementationOnce(() => new Promise((done) => { resolveB = done; }));
+  const { getByRole, queryByRole } = render(App);
+  releaseListen();
+  await tick();
+  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  await fireEvent.click(getByRole("button", { name: "Forget a - b" }));
+  await fireEvent.click(getByRole("button", { name: "sensorsLive" }));
+  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  await fireEvent.click(getByRole("button", { name: "Forget other - song" }));
+  const replyA = () => resolveA({ ...settings, trackOffsetsMs: {} } as Saved);
+  const replyB = () => resolveB({ ...settings, trackOffsetsMs: {}, hiddenTracks: [] } as Saved);
+  (newestFirst ? replyB : replyA)();
+  await tick();
+  (newestFirst ? replyA : replyB)();
+  await tick();
+  expect(queryByRole("button", { name: "Forget a - b" })).toBeNull();
+  expect(queryByRole("button", { name: "Forget other - song" })).toBeNull();
+});
+
+test("failed forgets still show the saved song error and allow retry", async () => {
+  vi.mocked(api.forgetTrack).mockRejectedValueOnce("Could not forget song");
+  const { getByRole, queryByRole } = render(App);
+  releaseListen();
+  await tick();
+  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  await fireEvent.click(getByRole("button", { name: "Forget a - b" }));
+  expect(getByRole("alert").textContent).toBe("Could not forget song");
+  expect(getByRole("button", { name: "Forget a - b" }).hasAttribute("disabled")).toBe(false);
+  await fireEvent.click(getByRole("button", { name: "Forget a - b" }));
+  expect(queryByRole("button", { name: "Forget a - b" })).toBeNull();
 });

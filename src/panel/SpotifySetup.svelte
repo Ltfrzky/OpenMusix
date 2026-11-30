@@ -46,13 +46,24 @@
     }
   }
   async function disconnect() {
-    await api.spotifyDisconnect();
-    await refresh();
+    error = null;
+    try {
+      await api.spotifyDisconnect();
+      await refresh();
+    } catch (e) {
+      error = String(e);
+    }
   }
   async function copyRedirect() {
-    await navigator.clipboard.writeText(redirect);
-    copied = true;
-    setTimeout(() => (copied = false), 1500);
+    error = null;
+    copied = false;
+    try {
+      await navigator.clipboard.writeText(redirect);
+      copied = true;
+      setTimeout(() => (copied = false), 1500);
+    } catch (e) {
+      error = String(e);
+    }
   }
 </script>
 
@@ -89,9 +100,9 @@
       <input type="text" placeholder="Client ID" spellcheck="false" bind:value={clientId} onkeydown={(e) => e.key === "Enter" && connect()} />
       <button class="btn tally" onclick={connect} disabled={waiting}>{waiting ? "Waiting for browser…" : "Connect"}</button>
     </div>
-    {#if error}<p class="hint err">{error}</p>{/if}
     {#if waiting}<p class="hint">Approve OpenMusix in the browser tab that just opened.</p>{/if}
   {/if}
+  {#if error}<p class="hint err" role="alert">{error}</p>{/if}
 </section>
 
 <style>

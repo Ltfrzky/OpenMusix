@@ -155,9 +155,15 @@ impl<'de> Deserialize<'de> for Styles {
 pub struct Settings {
     pub port: u16,
     pub hotkey: String,
+    pub nudge_earlier_hotkey: String,
+    pub nudge_later_hotkey: String,
     pub mode: Mode,
     pub global_offset_ms: i32,
     pub track_offsets_ms: HashMap<String, i32>,
+    pub hidden_tracks: Vec<String>,
+    // Legacy files default to false; fresh settings need no migration.
+    #[serde(default)]
+    pub track_keys_migrated: bool,
     pub styles: Styles,
     pub show_plain_lyrics: bool,
     pub hide_when_idle: bool,
@@ -173,9 +179,13 @@ impl Default for Settings {
         Self {
             port: DEFAULT_PORT,
             hotkey: "Ctrl+Alt+L".into(),
+            nudge_earlier_hotkey: String::new(),
+            nudge_later_hotkey: String::new(),
             mode: Mode::Focus,
             global_offset_ms: 0,
             track_offsets_ms: HashMap::new(),
+            hidden_tracks: Vec::new(),
+            track_keys_migrated: true,
             styles: Styles::default(),
             show_plain_lyrics: false,
             hide_when_idle: false,
@@ -189,17 +199,60 @@ impl Default for Settings {
 }
 
 impl Settings {
+    fn migrate_track_keys(&mut self) {
+        if self.track_keys_migrated { return; }
+        use crate::normalize::clean_stored_track_key;
+        let mut legacy: Vec<_> = self.track_offsets_ms.keys()
+            .filter(|key| clean_stored_track_key(key) != **key).cloned().collect();
+        legacy.sort();
+        for key in legacy {
+            let offset = self.track_offsets_ms.remove(&key).unwrap();
+            self.track_offsets_ms.entry(clean_stored_track_key(&key)).or_insert(offset);
+        }
+        self.hidden_tracks = self.hidden_tracks.iter().map(|key| clean_stored_track_key(key)).collect();
+        self.track_keys_migrated = true;
+    }
+
     fn clamp(&mut self) {
         self.global_offset_ms = self.global_offset_ms.clamp(-OFFSET_LIMIT_MS, OFFSET_LIMIT_MS);
         for v in self.track_offsets_ms.values_mut() {
             *v = (*v).clamp(-OFFSET_LIMIT_MS, OFFSET_LIMIT_MS);
         }
+        self.hidden_tracks.retain(|key| !key.is_empty());
+        self.hidden_tracks.sort();
+        self.hidden_tracks.dedup();
         self.styles.focus.clamp();
         self.styles.widget.clamp();
         if self.port == 0 {
             self.port = DEFAULT_PORT;
         }
     }
+}
+
+/// Used only after normal deserialization fails. Keep the original missing-field semantics,
+/// including the legacy migration marker, by building a partial JSON object.
+fn salvage_settings(bytes: &[u8]) -> Option<Settings> {
+    fn field(base: &mut serde_json::Value, path: &mut Vec<String>, value: serde_json::Value) {
+        let mut candidate = base.clone();
+        let mut slot = &mut candidate;
+        for key in path.iter() { slot = &mut slot[key]; }
+        *slot = value.clone();
+        if serde_json::from_value::<Settings>(candidate.clone()).is_ok() {
+            *base = candidate;
+        } else if let serde_json::Value::Object(fields) = value {
+            for (key, value) in fields {
+                path.push(key);
+                field(base, path, value);
+                path.pop();
+            }
+        } else {
+            tracing::warn!("invalid settings field {}; using its default", path.join("."));
+        }
+    }
+    let serde_json::Value::Object(fields) = serde_json::from_slice(bytes).ok()? else { return None };
+    let mut base = serde_json::json!({});
+    for (key, value) in fields { field(&mut base, &mut vec![key], value); }
+    serde_json::from_value(base).ok()
 }
 
 pub struct SettingsStore {
@@ -210,23 +263,29 @@ pub struct SettingsStore {
 impl SettingsStore {
     /// Never fails: a missing file gives defaults; a corrupt one is copied to `.bak` first.
     pub fn load(path: PathBuf) -> Self {
-        let settings = match std::fs::read(&path) {
+        let mut rewrite = false;
+        let mut settings = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
-                Ok(mut s) => {
-                    s.clamp();
-                    s
-                }
+                Ok(s) => s,
                 Err(e) => {
-                    tracing::warn!("settings unreadable ({e}); backing up and using defaults");
+                    tracing::warn!("settings unreadable ({e}); backing up and salvaging valid fields");
                     let mut bak = path.clone().into_os_string();
                     bak.push(".bak");
                     let _ = std::fs::write(PathBuf::from(bak), &bytes);
-                    Settings::default()
+                    salvage_settings(&bytes).inspect(|_| { rewrite = true; }).unwrap_or_default()
                 }
             },
             Err(_) => Settings::default(),
         };
-        Self { path, current: RwLock::new(settings) }
+        rewrite |= !settings.track_keys_migrated;
+        settings.migrate_track_keys();
+        settings.clamp();
+        let store = Self { path, current: RwLock::new(settings) };
+        if rewrite
+            && let Err(e) = store.update(|_| {}) {
+                tracing::warn!("could not persist settings recovery or migration: {e}");
+            }
+        store
     }
 
     pub fn get(&self) -> Settings {
@@ -262,10 +321,137 @@ mod tests {
         let s = SettingsStore::load(p).get();
         assert_eq!(s.port, 9000);
         assert_eq!(s.hotkey, "Ctrl+Alt+L");
+        assert!(s.hidden_tracks.is_empty());
         assert_eq!(s.styles.focus.line_count, 7);
         assert_eq!(s.styles.widget.font_size_px, 30);
         assert_eq!(s.styles.widget.preset, "glass");
     }
+    #[test] fn legacy_bracketed_track_keys_migrate_without_overwriting_current_offsets() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        let legacy = crate::normalize::match_key("artist|夜に駆ける（TV Size）");
+        let json = serde_json::json!({
+            "trackOffsetsMs": {
+                legacy.clone(): 100,
+                "artist|夜に駆ける": 250,
+                "other|a  ［live］ b": -100,
+                "artist|(intro)": 50,
+                "invalid": 75,
+            },
+            "hiddenTracks": [legacy, "artist|夜に駆ける", "other|a  ［live］ b", "artist|(intro)"]
+        });
+        std::fs::write(&p, serde_json::to_vec(&json).unwrap()).unwrap();
+        let store = SettingsStore::load(p.clone());
+        let s = store.get();
+        assert_eq!(s.track_offsets_ms, HashMap::from([
+            ("artist|夜に駆ける".into(), 250), ("other|a b".into(), -100),
+            ("artist|(intro)".into(), 50), ("invalid".into(), 75),
+        ]));
+        assert_eq!(s.hidden_tracks, ["artist|(intro)", "artist|夜に駆ける", "other|a b"]);
+        store.update(|_| {}).unwrap();
+        assert_eq!(SettingsStore::load(p).get(), s);
+    }
+
+    #[test] fn migration_preserves_fallback_titles_and_runs_once_across_loads() {
+        use crate::normalize::track_key;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        let keys: Vec<_> = ["(Intro) - Remastered 2011", "Artist - (Intro)", "(Intro) feat. X"]
+            .into_iter().map(|title| track_key(&crate::model::Track {
+                title: title.into(), artist: "Artist".into(), ..Default::default()
+            })).collect();
+        let offsets: HashMap<_, _> = keys.iter().cloned().map(|key| (key, 100)).collect();
+        let mut legacy = serde_json::json!({ "trackOffsetsMs": offsets, "hiddenTracks": keys });
+        legacy["trackOffsetsMs"]["artist|夜に駆ける(tv size)"] = serde_json::json!(250);
+        legacy["hiddenTracks"].as_array_mut().unwrap().push(serde_json::json!("artist|夜に駆ける(tv size)"));
+        std::fs::write(&p, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let store = SettingsStore::load(p.clone());
+        let s = store.get();
+        for key in keys {
+            assert_eq!(s.track_offsets_ms.get(&key), Some(&100), "{key}");
+            assert!(s.hidden_tracks.contains(&key), "{key}");
+        }
+        assert_eq!(s.track_offsets_ms.get("artist|夜に駆ける"), Some(&250));
+        assert!(s.hidden_tracks.contains(&"artist|夜に駆ける".into()));
+        // Loading alone must persist the migration marker, without a settings edit.
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(saved["trackKeysMigrated"], true);
+        assert_eq!(SettingsStore::load(p.clone()).get(), s);
+        // Keys written after migration (including ambiguous artist separators) stay untouched.
+        let saved = store.update(|s| {
+            s.track_offsets_ms.insert("artist|part|(intro) tail".into(), 75);
+            s.hidden_tracks.push("artist|part|(intro) tail".into());
+        }).unwrap();
+        assert_eq!(SettingsStore::load(p).get(), saved);
+    }
+
+    #[test] fn salvage_unknown_enum_preserves_saved_songs_and_migration_marker() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        let bytes = br#"{"mode":"grid","port":9000,"trackOffsetsMs":{"artist|song(tv size)":150},"hiddenTracks":["artist|song(tv size)"],"trackKeysMigrated":true}"#;
+        std::fs::write(&p, bytes).unwrap();
+        let saved = SettingsStore::load(p.clone()).get();
+        assert_eq!(saved.mode, Mode::Focus);
+        assert_eq!(saved.port, 9000);
+        assert_eq!(saved.track_offsets_ms, HashMap::from([("artist|song(tv size)".into(), 150)]));
+        assert_eq!(saved.hidden_tracks, ["artist|song(tv size)"]);
+        assert!(saved.track_keys_migrated);
+        let backup = d.path().join("settings.json.bak");
+        assert_eq!(std::fs::read(&backup).unwrap(), bytes);
+        assert_eq!(serde_json::from_slice::<Settings>(&std::fs::read(&p).unwrap()).unwrap(), saved);
+        assert_eq!(SettingsStore::load(p).get(), saved);
+        assert_eq!(std::fs::read(backup).unwrap(), bytes);
+    }
+    #[test] fn salvage_wrong_type_keeps_other_fields_and_runs_legacy_migration() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        let bytes = br#"{"port":"abc","hotkey":"Ctrl+Alt+K","trackOffsetsMs":{"artist|song(tv size)":200},"hiddenTracks":["artist|song(tv size)"]}"#;
+        std::fs::write(&p, bytes).unwrap();
+        let saved = SettingsStore::load(p.clone()).get();
+        assert_eq!(saved.port, DEFAULT_PORT);
+        assert_eq!(saved.hotkey, "Ctrl+Alt+K");
+        assert_eq!(saved.track_offsets_ms, HashMap::from([("artist|song".into(), 200)]));
+        assert_eq!(saved.hidden_tracks, ["artist|song"]);
+        assert!(saved.track_keys_migrated);
+        assert_eq!(std::fs::read(d.path().join("settings.json.bak")).unwrap(), bytes);
+        assert_eq!(SettingsStore::load(p).get(), saved);
+    }
+    #[test] fn valid_legacy_file_uses_the_original_deserialization_and_migration() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        let mut legacy = serde_json::to_value(Settings {
+            port: 9000, hotkey: "Ctrl+Alt+K".into(), mode: Mode::Widget,
+            spotify_client_id: Some("client".into()),
+            romanize: Romanize { enabled: true, display: RomanDisplay::Replace },
+            track_offsets_ms: HashMap::from([("artist|song(tv size)".into(), -150)]),
+            hidden_tracks: vec!["artist|song(tv size)".into()], ..Default::default()
+        }).unwrap();
+        legacy.as_object_mut().unwrap().remove("trackKeysMigrated");
+        legacy["styles"] = serde_json::json!({"widget":{"fontSizePx":31}});
+        let bytes = serde_json::to_vec(&legacy).unwrap();
+        let mut expected: Settings = serde_json::from_slice(&bytes).unwrap();
+        expected.migrate_track_keys();
+        expected.clamp();
+        std::fs::write(&p, bytes).unwrap();
+        assert_eq!(SettingsStore::load(p.clone()).get(), expected);
+        assert_eq!(SettingsStore::load(p).get(), expected);
+        assert!(!d.path().join("settings.json.bak").exists());
+    }
+    #[test] fn valid_current_file_is_not_rewritten_or_changed() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        let bytes = br#"{ "trackKeysMigrated": true, "port": 9000, "trackOffsetsMs": {"artist|song":123}, "hiddenTracks":["artist|song"], "romanize":{"enabled":true} }"#;
+        let expected: Settings = serde_json::from_slice(bytes).unwrap();
+        std::fs::write(&p, bytes).unwrap();
+        assert_eq!(SettingsStore::load(p.clone()).get(), expected);
+        assert_eq!(std::fs::read(&p).unwrap(), bytes);
+        assert!(!d.path().join("settings.json.bak").exists());
+    }
+    #[test] fn salvage_preserves_valid_nested_fields_and_map_entries() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        std::fs::write(&p, br#"{"romanize":{"enabled":true,"display":"future"},"trackOffsetsMs":{"a|b":100,"c|d":"bad"},"trackKeysMigrated":true,"hiddenTracks":["a|b"]}"#).unwrap();
+        let saved = SettingsStore::load(p).get();
+        assert_eq!(saved.romanize, Romanize { enabled: true, display: RomanDisplay::Below });
+        assert_eq!(saved.track_offsets_ms, HashMap::from([("a|b".into(), 100)]));
+        assert_eq!(saved.hidden_tracks, ["a|b"]);
+    }
+
     #[test] fn corrupt_file_backed_up() {
         let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
         std::fs::write(&p, "{not json").unwrap();
@@ -297,5 +483,22 @@ mod tests {
     #[test] fn romanize_json_shape() {
         let v = serde_json::to_value(Romanize { enabled: true, display: RomanDisplay::Replace }).unwrap();
         assert_eq!(v, serde_json::json!({"enabled": true, "display": "replace"}));
+    }
+
+    #[test] fn nudge_hotkeys_default_disabled_and_persist() {
+        let defaults: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.nudge_earlier_hotkey, "");
+        assert_eq!(defaults.nudge_later_hotkey, "");
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        let st = SettingsStore::load(p.clone());
+        let saved = st.update(|s| {
+            s.nudge_earlier_hotkey = "Ctrl+Alt+F7".into();
+            s.nudge_later_hotkey = "Ctrl+Alt+F8".into();
+        }).unwrap();
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["nudgeEarlierHotkey"], "Ctrl+Alt+F7");
+        assert_eq!(json["nudgeLaterHotkey"], "Ctrl+Alt+F8");
+        assert_eq!(SettingsStore::load(p).get(), saved);
     }
 }

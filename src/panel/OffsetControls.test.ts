@@ -19,3 +19,11 @@ test("nudge disabled without a track", () => {
   const { getByRole } = render(OffsetControls, { globalOffsetMs: 0, trackOffsetMs: 0, hasTrack: false, onGlobal: () => {} });
   expect((getByRole("button", { name: "+100 ms" }) as HTMLButtonElement).disabled).toBe(true);
 });
+
+
+test.each(["+100 ms", "Reset"])("%s errors are shown inline", async (name) => {
+  invoke.mockRejectedValueOnce("Timing unavailable");
+  const { getByRole } = render(OffsetControls, { globalOffsetMs: 0, trackOffsetMs: 100, hasTrack: true, onGlobal: () => {} });
+  await fireEvent.click(getByRole("button", { name }));
+  expect(getByRole("alert").textContent).toBe("Timing unavailable");
+});

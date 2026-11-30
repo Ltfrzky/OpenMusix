@@ -13,6 +13,6 @@ test("eases drift <= 400 over 300ms", () => {
 });
 test("seek backwards snaps", () => { const c = clockAt(60000); c.update(s(5000), 0); expect(c.positionAt(0)).toBe(5000); });
 test("track change snaps", () => { const c = clockAt(1000); c.update(s(1100, true, "b"), 0); expect(c.positionAt(0)).toBe(1100); });
-test("pause snaps to reported position", () => { const c = clockAt(1000); c.update(s(1100, false), 0); expect(c.positionAt(500)).toBe(1100); });
+test("pause snaps to reported position", () => { const c = clockAt(1000); c.update(s(1100, false), 0); expect(c.positionAt(0)).toBe(1100); expect(c.positionAt(500)).toBe(1100); });
 test("empty clock is zero", () => { expect(new PlaybackClock().positionAt(123)).toBe(0); });
 test("effective position adds offsets", () => { expect(effectivePosition(clockAt(1000), 0, 200, -50)).toBe(1150); });

@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
 
 static BRACKETS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\s*[\(\[][^\)\]]*[\)\]]").unwrap());
+    LazyLock::new(|| Regex::new(r"\s*[\(\[（［][^\)\]）］]*[\)\]）］]").unwrap());
 static NOISE_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\s+[-\x{2013}\x{2014}]\s+[^-\x{2013}\x{2014}]*\b(remaster(ed)?|live|mono|stereo|edit|version|mix|official|lyrics?|audio|video|hd|4k|feat\.?|ft\.?|single)\b.*$",
@@ -71,6 +71,18 @@ pub fn match_key(s: &str) -> String {
     collapse(&n.to_lowercase())
 }
 
+/// Re-key saved titles after bracket cleanup expanded to full-width punctuation.
+pub(crate) fn clean_stored_track_key(key: &str) -> String {
+    let Some((artist, title)) = key.split_once('|') else { return key.to_string() };
+    // Only undo bracket stripping older builds missed. Re-running the whole cleanup on an
+    // already-keyed title could alter correct keys (NFKC'd hyphens, repeated artist prefixes).
+    let stripped = match_key(&BRACKETS.replace_all(title, ""));
+    if stripped.is_empty() || stripped == title || match_key(&clean_title(title, artist)) != stripped {
+        return key.to_string();
+    }
+    format!("{artist}|{stripped}")
+}
+
 /// Stable key for a track: `artist|title`, both cleaned and keyed.
 pub fn track_key(t: &Track) -> String {
     format!(
@@ -84,6 +96,18 @@ pub fn track_key(t: &Track) -> String {
 mod tests {
     use super::*;
 
+    #[test] fn stored_keys_only_lose_missed_brackets() {
+        for (key, want) in [
+            ("a|夜に駆ける(tv size)", "a|夜に駆ける"),
+            ("a|song - live", "a|song - live"),
+            ("a|artist - song", "a|artist - song"),
+            ("a|(intro) - remastered 2011", "a|(intro) - remastered 2011"),
+            ("a|(intro)", "a|(intro)"),
+            ("no-separator", "no-separator"),
+        ] {
+            assert_eq!(clean_stored_track_key(key), want, "{key}");
+        }
+    }
     #[test] fn strips_remaster()  { assert_eq!(clean_title("Song - Remastered 2011", "A"), "Song"); }
     #[test] fn strips_feat()      { assert_eq!(clean_title("Song (feat. X & Y)", "A"), "Song"); assert_eq!(clean_title("Song [ft. X]", "A"), "Song"); }
     #[test] fn strips_live()      { assert_eq!(clean_title("Song - Live at Wembley", "A"), "Song"); }
@@ -100,5 +124,11 @@ mod tests {
     #[test] fn track_key_combines() {
         let t = crate::model::Track { title: "Song - Remastered".into(), artist: "ArtistVEVO".into(), ..Default::default() };
         assert_eq!(track_key(&t), "artist|song");
+    }
+
+    #[test] fn fullwidth_brackets() {
+        assert_eq!(clean_title("Song（TV Size）", "A"), "Song");
+        assert_eq!(clean_title("夜に駆ける（TV Size）", "A"), "夜に駆ける");
+        assert_eq!(clean_title("Song［Live］", "A"), "Song");
     }
 }

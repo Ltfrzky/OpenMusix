@@ -17,9 +17,13 @@
   let server = $state<ServerStatus | null>(null);
   let tab = $state<"live" | "settings">("live");
   let focusPort = $state(0);
+  let editorMode = $state<Mode | null>(null);
+  let actionError: string | null = $state(null);
 
   const port = $derived(settings?.port ?? 7878);
-  const mode: Mode = $derived(snapshot?.mode ?? settings?.mode ?? "focus");
+  let pendingMode = $state<Mode | null>(null);
+  const mode: Mode = $derived(pendingMode ?? snapshot?.mode ?? settings?.mode ?? "focus");
+  const styleMode = $derived(editorMode ?? mode);
   const artBase = $derived(`http://127.0.0.1:${port}`);
 
   onMount(() => {
@@ -37,39 +41,113 @@
   // Style and slider edits are debounced so dragging stays smooth.
   let pending: Partial<Settings> = {};
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let revision = 0;
+  const edited: Partial<Record<keyof Settings, number>> = {};
+  function edit(patch: Partial<Settings>) {
+    if (!settings) return;
+    settings = { ...settings, ...patch };
+    for (const key of Object.keys(patch) as (keyof Settings)[]) edited[key] = ++revision;
+  }
+  function accept(saved: Settings, sent: number) {
+    const local: Partial<Settings> = {};
+    for (const key of Object.keys(edited) as (keyof Settings)[]) {
+      if (edited[key]! > sent || key in pending) Object.assign(local, { [key]: settings![key] });
+    }
+    settings = { ...saved, ...local };
+  }
   async function save(patch: Partial<Settings>): Promise<string | null> {
     if (!settings) return null;
-    settings = { ...settings, ...patch };
+    edit(patch);
+    const sent = revision;
     try {
-      settings = await api.updateSettings(patch);
+      accept(await api.updateSettings(patch), sent);
       return null;
     } catch (e) {
-      settings = await api.getSettings();
-      return String(e);
+      let error = String(e);
+      try {
+        accept(await api.getSettings(), sent);
+      } catch (reloadError) {
+        error += ` (Could not reload settings: ${String(reloadError)})`;
+      }
+      return error;
     }
+  }
+  async function saveWithBanner(patch: Partial<Settings>) {
+    actionError = null;
+    actionError = await save(patch);
   }
   function saveSoon(patch: Partial<Settings>) {
     if (!settings) return;
-    settings = { ...settings, ...patch };
+    edit(patch);
     pending = { ...pending, ...patch };
     clearTimeout(timer);
     timer = setTimeout(() => {
       const p = pending;
       pending = {};
-      save(p);
+      saveWithBanner(p);
     }, 150);
   }
 
-  function setMode(m: Mode) {
+  async function setMode(m: Mode) {
+    const old = mode;
+    pendingMode = m;
     if (settings) settings = { ...settings, mode: m };
-    api.setMode(m);
+    actionError = null;
+    const before = snapshot;
+    try {
+      await api.setMode(m);
+      // The hub's new snapshot arrives separately; bridge the gap unless a newer one already landed.
+      if (snapshot && snapshot === before) snapshot = { ...snapshot, mode: m };
+    } catch (e) {
+      if (settings && settings.mode === m) settings = { ...settings, mode: old };
+      actionError = String(e);
+    } finally {
+      pendingMode = null;
+    }
+  }
+  async function retryServer() {
+    actionError = null;
+    try {
+      server = await api.restartServer();
+    } catch (e) {
+      actionError = String(e);
+    }
+  }
+  function hideLyrics(hidden: boolean) {
+    if (!settings || !snapshot?.trackKey) return Promise.resolve(null);
+    const key = snapshot.trackKey;
+    const others = settings.hiddenTracks.filter((k) => k !== key);
+    return save({ hiddenTracks: hidden ? [...others, key] : others });
   }
   function setStyle(mode: Mode, s: Style) {
     if (!settings) return;
     saveSoon({ styles: { ...settings.styles, [mode]: s } });
   }
-  function fixPort() {
+  let forgetIssued = 0;
+  let forgetApplied = 0;
+  async function forgetTrack(key: string) {
+    const sent = revision;
+    const request = ++forgetIssued;
+    const saved = await api.forgetTrack(key);
+    accept(saved, sent);
+    if (request > forgetApplied) {
+      forgetApplied = request;
+      // Commands run serially: a later forget includes earlier removals.
+      // Mark these fields edited again so older saves and refreshes cannot restore them.
+      edit({ trackOffsetsMs: saved.trackOffsetsMs, hiddenTracks: saved.hiddenTracks });
+    }
+  }
+  async function openSettings() {
     tab = "settings";
+    const sent = revision;
+    try {
+      accept(await api.getSettings(), sent);
+    } catch (e) {
+      actionError = String(e);
+    }
+  }
+  function fixPort() {
+    openSettings();
     focusPort++;
   }
 </script>
@@ -81,7 +159,7 @@
       <span class="name">OpenMusix</span>
     </div>
     <button class="nav" class:active={tab === "live"} onclick={() => (tab = "live")}><span class="icon">sensors</span>Live</button>
-    <button class="nav" class:active={tab === "settings"} onclick={() => (tab = "settings")}><span class="icon">settings</span>Settings</button>
+    <button class="nav" class:active={tab === "settings"} onclick={openSettings}><span class="icon">settings</span>Settings</button>
     <div class="grow"></div>
     <p class="status">
       <span class="led" class:ok={server?.state === "running"}></span>
@@ -90,7 +168,9 @@
   </nav>
 
   <main>
-    <PortBanner status={server} onFix={fixPort} onRetry={() => api.restartServer().then((s) => (server = s))} />
+    <PortBanner status={server} onFix={fixPort} onRetry={retryServer} />
+
+    {#if actionError}<p class="hint err" role="alert">{actionError}</p>{/if}
 
     {#if !settings}
       <p class="hint">Loading…</p>
@@ -98,7 +178,7 @@
       <div class="live">
         <div class="stage">
           <div class="cue">
-            <NowPlayingCard {snapshot} {artBase} />
+            <NowPlayingCard {snapshot} {artBase} onHide={hideLyrics} />
             <div class="cue-actions">
               <ModeToggle {mode} hotkey={settings.hotkey} onChange={setMode} />
               <button
@@ -106,14 +186,14 @@
                 class:tally={settings.floatingWindow}
                 aria-pressed={settings.floatingWindow}
                 title="Always-on-top lyrics window you can drag anywhere"
-                onclick={() => save({ floatingWindow: !settings!.floatingWindow })}
+                onclick={() => saveWithBanner({ floatingWindow: !settings!.floatingWindow })}
               >
                 <span class="icon">picture_in_picture</span>
                 {settings.floatingWindow ? "Hide read-along" : "Show read-along"}
               </button>
             </div>
           </div>
-          <Monitor {snapshot} {mode} {artBase} />
+          <Monitor {snapshot} mode={styleMode} {artBase} />
           <ObsUrl {port} />
         </div>
         <aside class="controls">
@@ -123,11 +203,11 @@
             hasTrack={!!snapshot?.trackKey}
             onGlobal={(ms) => saveSoon({ globalOffsetMs: ms })}
           />
-          <StyleEditor {mode} style={settings.styles[mode]} onChange={(s) => setStyle(mode, s)} />
+          <StyleEditor mode={styleMode} liveMode={mode} style={settings.styles[styleMode]} onModeChange={(m) => (editorMode = m)} onChange={(s) => setStyle(styleMode, s)} />
         </aside>
       </div>
     {:else}
-      <SettingsView {settings} onSave={save} {focusPort}>
+      <SettingsView {settings} onSave={save} onForget={forgetTrack} {focusPort}>
         {#snippet spotify()}
           <SpotifySetup settings={settings!} onSave={save} />
         {/snippet}

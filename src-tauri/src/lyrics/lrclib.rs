@@ -42,6 +42,13 @@ fn has_lyrics(r: &LyricsResult) -> bool {
     matches!(r, LyricsResult::Synced(_) | LyricsResult::PlainOnly(_))
 }
 
+fn primary_artist(artist: &str) -> Option<String> {
+    let lower = artist.to_ascii_lowercase();
+    let split = [",", "&", ";", " x ", " feat. "].iter().filter_map(|separator| lower.find(separator)).min()?;
+    let primary = artist[..split].trim();
+    (!primary.is_empty()).then(|| primary.to_string())
+}
+
 impl LrclibClient {
     pub fn new(base: Url) -> Self {
         let http = reqwest::Client::builder()
@@ -71,6 +78,14 @@ impl LrclibClient {
         resp.json::<T>().await.map(Some).map_err(|e| LyricsError::Network(e.to_string()))
     }
 
+    async fn search(&self, q: &Track, title: &str, artist: &str) -> Result<Vec<LrclibRecord>, LyricsError> {
+        let params = [("track_name", title.to_string()), ("artist_name", artist.to_string())];
+        let found = self.fetch::<Vec<LrclibRecord>>(self.url("/api/search", &params)).await?.unwrap_or_default();
+        let mut passing: Vec<_> = found.into_iter().filter(|r| passes_guard(q, r, true)).collect();
+        passing.sort_by_key(|r| rank(q, r));
+        Ok(passing)
+    }
+
     pub async fn lookup(&self, q: &Track) -> Result<LyricsResult, LyricsError> {
         let title = clean_title(&q.title, &q.artist);
         let artist = clean_artist(&q.artist);
@@ -96,10 +111,7 @@ impl LrclibClient {
                 }
         }
 
-        let params = [("track_name", title), ("artist_name", artist)];
-        let found = self.fetch::<Vec<LrclibRecord>>(self.url("/api/search", &params)).await?.unwrap_or_default();
-        let mut passing: Vec<&LrclibRecord> = found.iter().filter(|r| passes_guard(q, r, true)).collect();
-        passing.sort_by_key(|r| rank(q, r));
+        let passing = self.search(q, &title, &artist).await?;
         if let Some(best) = passing.first() {
             let res = to_result(best);
             if matches!(res, LyricsResult::Synced(_)) {
@@ -116,6 +128,14 @@ impl LrclibClient {
             return Ok(p);
         }
         instrumental_seen |= passing.iter().any(|r| r.instrumental);
+        if !instrumental_seen && let Some(primary) = primary_artist(&artist) {
+            let passing = self.search(q, &title, &primary).await?;
+            if let Some(best) = passing.first() {
+                let res = to_result(best);
+                if has_lyrics(&res) { return Ok(res); }
+            }
+            instrumental_seen |= passing.iter().any(|r| r.instrumental);
+        }
         Ok(if instrumental_seen { LyricsResult::Instrumental } else { LyricsResult::NotFound })
     }
 }
@@ -127,6 +147,60 @@ mod tests {
     use serde_json::json;
     use wiremock::matchers::{header_regex, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn primary_artist_only_splits_known_separators() {
+        for artist in ["A, B", "A & B", "A; B", "A x B", "A feat. B", " A Feat. B"] {
+            assert_eq!(primary_artist(artist).as_deref(), Some("A"));
+        }
+        assert_eq!(primary_artist("AC/DC"), None);
+        assert_eq!(primary_artist("Artist"), None);
+        assert_eq!(primary_artist(", B"), None);
+    }
+
+    #[tokio::test]
+    async fn primary_search_runs_only_after_full_name_misses_and_keeps_guard() {
+        for (record_artist, expected) in [("Artist", true), ("Unrelated", false)] {
+            let s = MockServer::start().await;
+            Mock::given(method("GET")).and(path("/api/get")).and(query_param("artist_name", "Artist, Guest"))
+                .respond_with(ResponseTemplate::new(404)).expect(1).mount(&s).await;
+            Mock::given(method("GET")).and(path("/api/search")).and(query_param("artist_name", "Artist, Guest"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([]))).expect(1).mount(&s).await;
+            let mut record = body("Song", 200.0, Some("[00:01.00]hi"), false);
+            record["artistName"] = json!(record_artist);
+            Mock::given(method("GET")).and(path("/api/search")).and(query_param("artist_name", "Artist"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([record]))).expect(1).mount(&s).await;
+            let result = client(&s).await.lookup(&trk("Song", "Artist, Guest", Some(200_000))).await.unwrap();
+            assert_eq!(matches!(result, LyricsResult::Synced(_)), expected);
+            if !expected { assert_eq!(result, LyricsResult::NotFound); }
+        }
+    }
+
+    #[tokio::test]
+    async fn full_artist_hits_do_not_run_primary_search() {
+        for get_hit in [true, false] {
+            let s = MockServer::start().await;
+            let mut record = body("Song", 200.0, Some("[00:01.00]hi"), false);
+            record["artistName"] = json!("Simon & Garfunkel");
+            let response = if get_hit { ResponseTemplate::new(200).set_body_json(&record) } else { ResponseTemplate::new(404) };
+            Mock::given(method("GET")).and(path("/api/get")).respond_with(response).expect(1).mount(&s).await;
+            Mock::given(method("GET")).and(path("/api/search")).and(query_param("artist_name", "Simon & Garfunkel"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([record])))
+                .expect(if get_hit { 0 } else { 1 }).mount(&s).await;
+            Mock::given(method("GET")).and(path("/api/search")).and(query_param("artist_name", "Simon"))
+                .respond_with(ResponseTemplate::new(500)).expect(0).mount(&s).await;
+            assert!(matches!(client(&s).await.lookup(&trk("Song", "Simon & Garfunkel", Some(200_000))).await.unwrap(), LyricsResult::Synced(_)));
+        }
+    }
+
+    #[tokio::test]
+    async fn single_artist_miss_searches_once() {
+        let s = MockServer::start().await;
+        Mock::given(method("GET")).and(path("/api/get")).respond_with(ResponseTemplate::new(404)).expect(1).mount(&s).await;
+        Mock::given(method("GET")).and(path("/api/search"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([]))).expect(1).mount(&s).await;
+        assert_eq!(client(&s).await.lookup(&song()).await.unwrap(), LyricsResult::NotFound);
+    }
 
     fn body(title: &str, dur: f64, synced: Option<&str>, instrumental: bool) -> serde_json::Value {
         json!({"id": 7, "trackName": title, "artistName": "Artist", "albumName": "Album", "duration": dur,
@@ -142,6 +216,25 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(body("Song", 200.0, Some("[00:01.00]hi"), false))).mount(&s).await;
         let r = client(&s).await.lookup(&song()).await.unwrap();
         assert!(matches!(r, LyricsResult::Synced(ref l) if !l.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn wrong_get_names_fall_through_to_search() {
+        for search_hit in [false, true] {
+            let s = MockServer::start().await;
+            Mock::given(method("GET")).and(path("/api/get"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body("Other", 200.0, Some("[00:01.00]wrong"), false)))
+                .expect(1).mount(&s).await;
+            let found = if search_hit { json!([body("Song", 200.0, Some("[00:01.00]right"), false)]) } else { json!([]) };
+            Mock::given(method("GET")).and(path("/api/search"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(found)).expect(1).mount(&s).await;
+            let result = client(&s).await.lookup(&song()).await.unwrap();
+            if search_hit {
+                assert!(matches!(result, LyricsResult::Synced(ref lines) if lines[0].text == "right"));
+            } else {
+                assert_eq!(result, LyricsResult::NotFound);
+            }
+        }
     }
 
     #[tokio::test]
