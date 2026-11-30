@@ -530,39 +530,40 @@ Audit of `feat/improvement-loop-2` @ `ce6ccee` (2026-11-30), after Sprints 1–6
   - Router test in the existing `server` style: after `hub.set_art` with a PNG, `/art/{key}` returns `image/png` and `x-content-type-options: nosniff`; unknown keys still return 404.
   - Existing `system`, `server` and Linux/macOS parser tests pass.
 
-## Feature backlog (unscheduled)
+## Sprint 8
 
-Added 2026-11-30 after a review of similar projects (obs-spotify-lyrics, LyricDisplay, lyrsync, OSD Lyrics, Chorus). These items are not yet assigned to a sprint, so they have no Files column yet. Each needs a short design pass before it is split into sprint-sized work.
+Planned 2026-11-30 from a review of similar projects (obs-spotify-lyrics, LyricDisplay, lyrsync, OSD Lyrics, Chorus). Every item is covered by `cargo test` or Vitest and needs no real player, OBS or network. All three items edit `settings.rs` and the overlay, so run them one after the other in the order below: F-10 first, because F-8's stable class list and F-9's `lyrics` event both include its word spans. **RISKY** items need the extra review pass. F-9 and F-10 are effort L; split either into two commits (backend, then overlay or panel) if it doesn't fit one loop iteration. The open questions from planning are decided under each item.
 
-| ID | Title | Type | Pri | Effort | Risk |
-|----|-------|------|-----|--------|------|
-| F-8 | Custom CSS for the overlay | Feature | P2 | M | RISKY |
-| F-9 | Public, documented WebSocket API | Feature | P2 | L | RISKY |
-| F-10 | Word-level karaoke highlighting | Feature | P2 | L | |
+| ID | Title | Type | Pri | Effort | Risk | Files |
+|----|-------|------|-----|--------|------|-------|
+| F-10 | Word-level karaoke highlighting | Feature | P2 | L | | `lrc.rs`, `model.rs`, `lyrics/export.rs`, `settings.rs`, `overlay/FocusView.svelte`, `overlay/WidgetView.svelte`, `overlay/styleVars.ts`, `panel/StyleEditor.svelte` |
+| F-8 | Custom CSS for the overlay | Feature | P2 | M | RISKY | `settings.rs`, `overlay/OverlayApp.svelte`, `overlay/Overlay.svelte`, `panel/StyleEditor.svelte`, `README.md` |
+| F-9 | Public, documented WebSocket API | Feature | P2 | L | RISKY | `server.rs`, `api_ws.rs` (new), `settings.rs`, `panel/SettingsView.svelte`, `panel/ObsUrl.svelte`, `docs/websocket-api.md` (new), `README.md` |
 
-### F-8 · Custom CSS for the overlay — **RISKY** (user content injected into the overlay)
+### F-8 · Sprint 8 · Custom CSS for the overlay — **RISKY** (user content injected into the overlay)
 - **Type:** Feature · **Priority:** P2 · **Effort:** M · **Risk:** RISKY: user-supplied text reaches the overlay page
 - **Seen in:** obs-spotify-lyrics: a "Simple" variables view plus a "Custom CSS" view with a live preview.
 - **Rationale:** The StyleEditor offers fixed fields (`Style` in `src-tauri/src/settings.rs`: font, size, three colours, effect, align, line count, art, background). Streamers who want their own animations, shadows, spacing or brand fonts can't get them. OBS's per-source "Custom CSS" box works only in OBS. TikTok LIVE Studio's Link source and the floating window have no such box, and the CSS is lost when the source is recreated.
 - **Proposed change:** Add `customCss: string` per layout (`styles.focus` / `styles.widget`) with a size cap of about 32 KB, salvaged like the other style fields (I-10). The overlay injects it as the `textContent` of one `<style>` element after the built-in styles, never via `innerHTML`. Treat the overlay's class names and CSS variables (`.om-root`, `.om-line`, the active line, the romanization row, the `styleVars.ts` variables) as a stable public contract and list them in the README. In the panel, add a CSS text area under the StyleEditor, applied live to the Monitor preview, with a Reset button.
-- **Open questions:** Should `@import` and remote `url()` be allowed? They are harmless locally, but they leak the viewer's IP to the remote host and fail offline. Is there one CSS per layout, or one shared?
+- **Decided:** One CSS per layout (`styles.focus.customCss`, `styles.widget.customCss`), matching how every other style field works. `@import` rules and `url()` values pointing at `http:`/`https:` are removed before injection, and the panel shows a one-line note that they were dropped (remote fetches leak the viewer's IP and fail offline). `data:` URLs and local fonts still work.
 - **Acceptance criteria:**
+  - Vitest: `@import` and remote `url()` are stripped and reported; a `data:` URL is kept.
   - Vitest: CSS in the setting appears in a `<style>` element of the overlay; text containing `</style><script>` stays inert text; an empty setting adds nothing; changing it live updates the page without a reload.
   - Cargo tests: default is empty; round trip; an oversized value is truncated or rejected and the other style fields survive (the I-10 pattern).
   - README: a "Custom CSS" section listing the stable class names and variables, with one example.
 
-### F-9 · Public, documented WebSocket API — **RISKY** (HTTP / WebSocket surface)
+### F-9 · Sprint 8 · Public, documented WebSocket API — **RISKY** (HTTP / WebSocket surface)
 - **Type:** Feature · **Priority:** P2 · **Effort:** L · **Risk:** RISKY: a new compatibility promise and a wider local network surface
 - **Seen in:** obs-spotify-lyrics (`WebSocket.md`), LyricDisplay (AsyncAPI spec).
 - **Rationale:** `/ws` (`src-tauri/src/server.rs:193`) pushes the full internal `Snapshot` as `{type:"snapshot", data}` on every change. Non-browser clients (no `Origin`) can already connect (`origin_allowed`, `server.rs:80`), but the format is undocumented, carries internal fields (styles, romanization, offsets), and can change at any time. Browser pages from other origins, such as a streamer's own overlay HTML or a Stream Deck or Streamer.bot web widget, are rejected. Tool builders are left with polling `/nowplaying.txt` and `/currentline.txt`, which lag behind line changes.
 - **Proposed change:** A separate versioned endpoint, e.g. `/api/v1/ws`, leaving `/ws` internal. It sends small typed events with the user's offsets already applied: `hello {version}`, `track {title, artist, album, durationMs, artUrl}`, `playback {isPlaying, positionMs, sampledAt}`, `lyrics {kind, lines[{timeMs, text}]}`, `line {index, text, startMs, endMs}`, and `idle`. Document it in `docs/websocket-api.md` (or an AsyncAPI file). Browser origins are allowed only when the user adds them in Settings, or with a per-install token in the URL that is shown in the panel and can be regenerated. Clients without an origin keep working as they do today. The API is read-only; any control messages are a later, separate item.
-- **Open questions:** Allow origins by list or by token (or both)? Should the server compute the `line` event, which needs a server-side clock, or only send timing so clients compute it?
+- **Decided:** Access is by token only for v1: a random per-install token in settings, passed as `?token=…`, shown in the panel with Copy and Regenerate. A browser origin with a valid token is accepted; clients without an origin need no token, as today. An origin list can come later. The server computes the `line` event, reusing F-7's `current_line` logic (`server.rs:142`) with a timer to the next line boundary, so bots don't need their own clock.
 - **Acceptance criteria:**
   - Cargo router tests: a client without an origin receives `hello`, then `track`, `playback` and `lyrics`; a foreign origin is rejected without the token and accepted with it; a wrong token gets 403; `/ws` behaviour is unchanged (existing origin tests pass).
   - Cargo tests on event building: offsets are applied to `line` and `lyrics` timings; a hidden-lyrics song sends `lyrics {kind:"hidden"}` and no `line` events; idle sends `idle`.
   - The doc file matches the serialized types (a test that serializes one of each event and compares it with the documented examples).
 
-### F-10 · Word-level karaoke highlighting
+### F-10 · Sprint 8 · Word-level karaoke highlighting
 - **Type:** Feature · **Priority:** P2 · **Effort:** L · **Risk:** not risky (rendering plus parsing; line-level behaviour stays the default)
 - **Seen in:** lyrsync (Enhanced LRC word timers), OSD Lyrics (karaoke-style fill).
 - **Rationale:** The overlay highlights whole lines. Karaoke streams want the sung word, or a left-to-right fill, to move with the vocal. Today `parse_lrc` (`src-tauri/src/lrc.rs`) removes Enhanced LRC word stamps (`WORD_STAMPS`, added in I-5), so word timing in local files is thrown away. **Data limit:** LRCLIB serves line-level LRC only, so word timing will come from local `.lrc` files (and any future source that offers it). For other songs this has to fall back cleanly, or use an optional estimated fill that spreads each line evenly over its duration.
