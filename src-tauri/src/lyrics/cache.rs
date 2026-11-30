@@ -1,6 +1,7 @@
 //! On-disk lyrics cache: one JSON file per track key, TTL by result kind.
 use crate::model::LyricsResult;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,7 @@ impl Entry {
 
 pub struct LyricsCache {
     dir: PathBuf,
+    mutation: Mutex<()>,
 }
 
 fn secs(t: SystemTime) -> u64 {
@@ -39,7 +41,7 @@ fn secs(t: SystemTime) -> u64 {
 
 impl LyricsCache {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self { dir, mutation: Mutex::new(()) }
     }
 
     fn path(&self, key: &str) -> PathBuf {
@@ -62,6 +64,10 @@ impl LyricsCache {
 
     /// Remove expired or unreadable JSON entries; leave in-progress writes alone.
     pub fn prune(&self, now: SystemTime) -> usize {
+        self.prune_with(now, || {})
+    }
+
+    fn prune_with(&self, now: SystemTime, mut after_read: impl FnMut()) -> usize {
         let entries = match std::fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(e) => {
@@ -79,9 +85,11 @@ impl LyricsCache {
             if path.extension().is_none_or(|ext| ext != "json") || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
                 continue;
             }
+            let _guard = self.mutation.lock().expect("lyrics cache mutation lock");
             let expired = std::fs::read(&path).ok()
                 .and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok())
                 .is_none_or(|entry| entry.expired(now));
+            after_read();
             if expired {
                 match std::fs::remove_file(&path) {
                     Ok(()) => removed += 1,
@@ -94,6 +102,7 @@ impl LyricsCache {
 
     /// Best effort: failures are logged and ignored (the cache is an optimisation).
     pub fn put(&self, key: &str, r: &LyricsResult, duration_ms: Option<u64>, now: SystemTime) {
+        let _guard = self.mutation.lock().expect("lyrics cache mutation lock");
         let write = || -> std::io::Result<()> {
             std::fs::create_dir_all(&self.dir)?;
             let path = self.path(key);
@@ -108,6 +117,7 @@ impl LyricsCache {
     }
 
     pub fn remove(&self, key: &str) -> std::io::Result<()> {
+        let _guard = self.mutation.lock().expect("lyrics cache mutation lock");
         match std::fs::remove_file(self.path(key)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -115,6 +125,7 @@ impl LyricsCache {
     }
 
     pub fn clear(&self) -> std::io::Result<()> {
+        let _guard = self.mutation.lock().expect("lyrics cache mutation lock");
         match std::fs::remove_dir_all(&self.dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -185,6 +196,28 @@ mod tests {
         for key in ["sync-new", "sync-boundary"] { assert_eq!(c.get(key, Some(200_000), now), Some(synced.clone())); }
         assert_eq!(c.prune(now), 0);
         assert_eq!(LyricsCache::new(d.path().join("missing")).prune(now), 0);
+    }
+    #[test] fn prune_never_removes_a_concurrent_put() {
+        let d = tempfile::tempdir().unwrap(); let c = LyricsCache::new(d.path().into());
+        c.put("k", &LyricsResult::NotFound, None, t0());
+        let now = t0() + Duration::from_secs(8 * DAY);
+        let fresh = LyricsResult::Synced(vec![LyricLine { time_ms: 1, text: "fresh".into() }]);
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                barrier.wait();
+                c.put("k", &fresh, None, now);
+            });
+            assert_eq!(c.prune_with(now, || {
+                // Pause after reading the expired entry, then start the competing write.
+                let locked = c.mutation.try_lock().is_err();
+                barrier.wait();
+                assert!(locked, "prune must hold the write lock from read through removal");
+            }), 1);
+            writer.join().unwrap();
+        });
+        assert_eq!(c.get("k", None, now), Some(fresh));
+        assert_eq!(c.prune(now), 0);
     }
     #[test] fn clear_empties() {
         let d = tempfile::tempdir().unwrap(); let c = LyricsCache::new(d.path().join("sub"));
