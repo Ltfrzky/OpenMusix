@@ -111,7 +111,7 @@
 
 <style>
   .sub {
-    margin-top: var(--sp-3);
+    margin-top: var(--sp-4);
   }
   code {
     font-size: 11px;
@@ -127,36 +127,46 @@
     display: flex;
     align-items: center;
     gap: var(--sp-3);
-    padding: var(--sp-2) 0;
+    min-height: 31px;
+    padding: 0 6px 0 14px;
+    border-radius: 8px;
+    background: var(--booth-high);
+    box-shadow: inset 0 0 0 1px var(--rule-soft);
   }
   li + li {
-    box-shadow: inset 0 1px 0 var(--rule-soft);
+    margin-top: 6px;
   }
   .txt {
     flex: 1;
     min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+    display: grid;
+    grid-template-columns: 145px minmax(0, 1fr);
+    align-items: center;
+    gap: var(--sp-3);
   }
   .label {
     font-size: 13px;
+    font-weight: 600;
   }
   .url {
-    font-size: 12px;
-    color: var(--ink-3);
+    font-size: 13px;
+    color: var(--ink-1);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     user-select: text;
   }
   .size {
-    color: var(--ink-3);
+    color: var(--ink-2);
     font-size: 12px;
   }
   .btn {
-    width: 40px;
+    width: 30px;
+    min-height: 26px;
     padding: 0;
+    background: transparent;
+    box-shadow: none;
+    color: var(--ink-1);
   }
   .swap {
     position: relative;

@@ -3,8 +3,8 @@
 
   let { mode, hotkey, onChange }: { mode: Mode; hotkey: string; onChange: (m: Mode) => void } = $props();
   const options: { id: Mode; label: string; icon: string }[] = [
-    { id: "focus", label: "Focus", icon: "lyrics" },
-    { id: "widget", label: "Widget", icon: "picture_in_picture_alt" },
+    { id: "focus", label: "Focus", icon: "crop_free" },
+    { id: "widget", label: "Widget", icon: "crop_landscape" },
   ];
   function move(e: KeyboardEvent, index: number) {
     const direction = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1
@@ -22,7 +22,7 @@
   <div class="toggle" role="radiogroup" aria-label="Overlay layout">
     {#each options as o, i (o.id)}
       <button role="radio" aria-checked={mode === o.id} tabindex={mode === o.id ? 0 : -1} onkeydown={(e) => move(e, i)} class:active={mode === o.id} onclick={() => onChange(o.id)}>
-        <span class="icon">{o.icon}</span>{o.label}
+        <span class="icon" aria-hidden="true">{o.icon}</span>{o.label}
       </button>
     {/each}
   </div>
@@ -33,26 +33,27 @@
   .toggle-wrap {
     display: flex;
     align-items: center;
-    gap: var(--sp-3);
+    gap: 24px;
   }
   .toggle {
     display: inline-flex;
-    padding: 3px;
-    border-radius: 11px;
-    background: var(--booth-inset);
-    box-shadow: inset 0 0 0 1px var(--rule);
+    border-radius: var(--r-sm);
+    background: rgba(255, 255, 255, 0.03);
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
   }
   button {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    min-height: 34px;
-    padding: 0 var(--sp-3);
+    min-height: 31px;
+    min-width: 108px;
+    justify-content: center;
+    padding: 0 var(--sp-4);
     border: 0;
     border-radius: var(--r-sm);
     background: transparent;
-    color: var(--ink-3);
-    font: 500 13px var(--font-ui);
+    color: var(--ink-2);
+    font: 500 13.5px var(--font-ui);
     cursor: pointer;
     transition-property: background-color, color, scale;
     transition-duration: 150ms;
@@ -65,18 +66,15 @@
     scale: 0.96;
   }
   button.active {
-    background: var(--booth-high);
-    color: var(--ink-1);
-    box-shadow: inset 0 0 0 1px var(--rule-strong);
+    background: var(--tally);
+    color: var(--tally-ink);
+    font-weight: 600;
   }
-  button.active .icon {
-    color: var(--tally);
+  .hint {
+    color: var(--ink-3);
+    font-size: 13px;
   }
   kbd {
-    font: 500 11px var(--font-ui);
-    padding: 2px 6px;
-    border-radius: 5px;
-    box-shadow: inset 0 0 0 1px var(--rule-strong);
-    color: var(--ink-2);
+    font: inherit;
   }
 </style>

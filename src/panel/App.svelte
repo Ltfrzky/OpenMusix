@@ -197,21 +197,23 @@
 </script>
 
 <div class="shell">
-  <nav class="rail">
-    <div class="brand">
-      <span class="mark" aria-hidden="true"><span class="icon">graphic_eq</span></span>
-      <span class="name">OpenMusix</span>
-    </div>
-    <button class="nav" class:active={tab === "live"} onclick={() => (tab = "live")}><span class="icon">sensors</span>Live</button>
-    <button class="nav" class:active={tab === "settings"} onclick={openSettings}><span class="icon">settings</span>Settings</button>
+  <nav class="rail" aria-label="Main">
+    <span class="mark" aria-hidden="true"><span class="icon">graphic_eq</span></span>
+    <button class="nav" class:active={tab === "live"} aria-current={tab === "live" ? "page" : undefined} onclick={() => (tab = "live")}><span class="icon">sensors</span>Live</button>
+    <button class="nav" class:active={tab === "settings"} aria-current={tab === "settings" ? "page" : undefined} onclick={openSettings}><span class="icon">settings</span>Settings</button>
     <div class="grow"></div>
-    <p class="status">
-      <span class="led" class:ok={server?.state === "running"}></span>
-      {server?.state === "running" ? `Overlay live on :${server.port}` : "Overlay offline"}
-    </p>
+    <span class="led" class:ok={server?.state === "running"} aria-hidden="true"></span>
   </nav>
 
   <main>
+    <header class="topbar">
+      <span class="name">OpenMusix</span>
+      <p class="status">
+        <span class="led" class:ok={server?.state === "running"}></span>
+        {server?.state === "running" ? `Overlay live on :${server.port}` : "Overlay offline"}
+      </p>
+    </header>
+
     <PortBanner status={server} onFix={fixPort} onRetry={retryServer} />
 
     {#if actionError}<p class="hint err" role="alert">{actionError}</p>{/if}
@@ -223,11 +225,11 @@
         <p class="hint">Loading…</p>
       {/if}
     {:else if tab === "live"}
+      <NowPlayingCard {snapshot} {artBase} onHide={hideLyrics} />
       <div class="live">
         <div class="stage">
-          <div class="cue">
-            <NowPlayingCard {snapshot} {artBase} onHide={hideLyrics} />
-            <div class="cue-actions">
+          <section class="card program">
+            <div class="cue">
               <ModeToggle {mode} hotkey={settings.hotkey} onChange={setMode} />
               <button
                 class="btn"
@@ -236,12 +238,12 @@
                 title="Always-on-top lyrics window you can drag anywhere"
                 onclick={() => saveWithBanner({ floatingWindow: !settings!.floatingWindow })}
               >
-                <span class="icon">picture_in_picture</span>
+                <span class="icon" aria-hidden="true">{settings.floatingWindow ? "stop" : "play_arrow"}</span>
                 {settings.floatingWindow ? "Hide read-along" : "Show read-along"}
               </button>
             </div>
-          </div>
-          <Monitor {snapshot} mode={styleMode} {artBase} />
+            <Monitor {snapshot} mode={styleMode} {artBase} />
+          </section>
           <ObsUrl {port} apiToken={settings.apiToken} onSave={save} />
         </div>
         <aside class="controls">
@@ -267,120 +269,144 @@
 <style>
   .shell {
     display: grid;
-    grid-template-columns: 200px 1fr;
+    grid-template-columns: 65px 1fr;
     height: 100vh;
   }
   .rail {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    padding: var(--sp-4) var(--sp-3);
+    align-items: center;
+    gap: 6px;
+    padding: 18px 0 26px;
+    background: var(--rail);
     box-shadow: inset -1px 0 0 var(--rule-soft);
   }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: 0 var(--sp-2) var(--sp-5);
-  }
   .mark {
-    width: 28px;
-    height: 28px;
-    border-radius: var(--r-sm);
     display: grid;
     place-items: center;
-    background: var(--tally);
-    color: var(--tally-ink);
+    height: 36px;
+    margin-bottom: 20px;
+    color: var(--tally-bright);
   }
-  .name {
-    font-family: var(--font-display);
-    font-weight: 600;
-    font-size: 16px;
-    letter-spacing: -0.01em;
+  .mark .icon {
+    font-size: 30px;
+    font-variation-settings: "FILL" 0, "wght" 500, "opsz" 40;
   }
   .nav {
     display: flex;
+    flex-direction: column;
     align-items: center;
-    gap: var(--sp-3);
-    min-height: 40px;
-    padding: 0 var(--sp-3);
+    justify-content: center;
+    gap: 4px;
+    width: 54px;
+    height: 62px;
     border: 0;
-    border-radius: var(--r-sm);
+    border-radius: var(--r-md);
     background: transparent;
-    color: var(--ink-3);
-    font: 500 13px var(--font-ui);
-    text-align: left;
+    color: var(--ink-2);
+    font: 500 11px var(--font-ui);
     cursor: pointer;
     transition-property: background-color, color;
     transition-duration: 150ms;
+  }
+  .nav .icon {
+    font-size: 22px;
   }
   .nav:hover {
     color: var(--ink-1);
   }
   .nav.active {
-    background: var(--booth-raised);
+    background: rgba(235, 103, 99, 0.26);
     color: var(--ink-1);
-    box-shadow: inset 0 0 0 1px var(--rule-soft);
   }
   .nav.active .icon {
-    color: var(--tally);
+    color: var(--tally-bright);
   }
   .grow {
     flex: 1;
   }
-  .status {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: 0 var(--sp-2);
-    font-size: 12px;
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-  }
   .led {
-    width: 6px;
-    height: 6px;
+    flex: none;
+    width: 9px;
+    height: 9px;
     border-radius: 50%;
     background: var(--onair);
   }
   .led.ok {
     background: var(--live);
+    box-shadow: 0 0 8px rgba(79, 216, 151, 0.45);
   }
   main {
     overflow: auto;
-    padding: var(--sp-5);
+    padding: 0 10px var(--sp-4) 12px;
     display: flex;
     flex-direction: column;
-    gap: var(--sp-4);
+    gap: var(--sp-3);
+  }
+  .topbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 47px;
+    padding: 0 6px 0 12px;
+    margin-bottom: -12px;
+  }
+  .name {
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: 24px;
+    letter-spacing: -0.01em;
+  }
+  .status {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink-1);
+    font-variant-numeric: tabular-nums;
+  }
+  .err {
+    color: var(--onair-ink);
   }
   .live {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 320px;
-    gap: var(--sp-5);
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 402px);
+    gap: var(--sp-3);
     align-items: start;
   }
   .stage {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-4);
+    gap: var(--sp-3);
     min-width: 0;
+    align-self: stretch;
+  }
+  /* Keep the preview in view while the Look controls scroll past it. */
+  @media (min-height: 640px) {
+    .program {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+    }
+  }
+  .program {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 14px;
   }
   .cue {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--sp-4);
-    flex-wrap: wrap;
-  }
-  .cue-actions {
-    display: flex;
-    align-items: center;
     gap: var(--sp-3);
     flex-wrap: wrap;
   }
   .controls {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-4);
+    gap: var(--sp-3);
   }
 </style>

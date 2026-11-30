@@ -1,25 +1,37 @@
-/* OpenMusix booth: graphite surfaces lit by one amber tally light. */
+/* OpenMusix: plum-charcoal surfaces tinted by the album art, one coral accent. */
 :root {
-  --booth: #101114;
-  --booth-raised: #15161a;
-  --booth-high: #1b1c21;
-  --booth-inset: #0b0c0e;
+  --booth: #130d17;
+  --rail: #19111e;
+  --booth-raised: #221b26;
+  --booth-nested: #261e2a;
+  --booth-high: #2c2430;
+  --booth-inset: #110c15;
 
-  --ink-1: #ededef;
-  --ink-2: #a8a9af;
-  --ink-3: #74757c;
-  --ink-4: #4b4c52;
+  --ink-1: #f4ebf1;
+  --ink-2: #b09da6;
+  --ink-3: #9d939b;
+  --ink-4: #5e5564;
 
-  --rule-soft: rgba(255, 255, 255, 0.045);
-  --rule: rgba(255, 255, 255, 0.075);
-  --rule-strong: rgba(255, 255, 255, 0.13);
+  --rule-soft: rgba(255, 255, 255, 0.05);
+  --rule: rgba(255, 255, 255, 0.08);
+  --rule-strong: rgba(255, 255, 255, 0.16);
+  /* Text-field boundary: about 3:1 on cards, so empty fields stay findable. */
+  --rule-field: rgba(255, 255, 255, 0.35);
 
-  --tally: #f5b544;
-  --tally-ink: #1a1204;
-  --tally-glow: rgba(245, 181, 68, 0.16);
-  --onair: #e5484d;
-  --live: #4cc38a;
-  --warn-bg: rgba(229, 72, 77, 0.1);
+  /* Selected states: a coral FILL means "changes the stream / primary action"
+     (mode toggle, read-along on, Connect, Change port). A coral OUTLINE with a
+     tint means "chosen option" (presets, segmented choices, edit tabs). */
+  --tally: #eb6763;
+  --tally-bright: #f87670;
+  --tally-ink: #2a0b0e;
+  --tally-glow: rgba(235, 103, 99, 0.22);
+  --onair: #d14651;
+  /* Chip fill dark enough for white 12px text (about 5.9:1). */
+  --onair-fill: #b8323f;
+  --onair-ink: #fde3e4;
+  --live: #4fd897;
+  --live-ink: #87e6c1;
+  --warn-bg: rgba(209, 70, 81, 0.12);
 
   --sp-1: 4px;
   --sp-2: 8px;
@@ -28,9 +40,10 @@
   --sp-5: 24px;
   --sp-6: 32px;
 
-  --r-sm: 8px;
+  --r-sm: 10px;
   --r-md: 12px;
-  --r-lg: 16px;
+  --r-lg: 14px;
+  --r-xl: 18px;
 
   --font-ui: "Inter Variable", "Segoe UI", system-ui, sans-serif;
   --font-display: "Outfit Variable", "Segoe UI", system-ui, sans-serif;
@@ -58,12 +71,13 @@ h2,
 h3 {
   margin: 0;
   font-family: var(--font-display);
-  font-weight: 600;
+  font-weight: 700;
   letter-spacing: -0.01em;
   text-wrap: balance;
 }
 h2 {
-  font-size: 15px;
+  font-size: 20px;
+  line-height: 1.2;
 }
 p {
   margin: 0;
@@ -75,20 +89,21 @@ p {
 }
 .hint {
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
   text-wrap: pretty;
 }
 .card {
-  background: var(--booth-raised);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.02), transparent 120px), var(--booth-raised);
   border-radius: var(--r-lg);
-  box-shadow: inset 0 0 0 1px var(--rule);
+  box-shadow: inset 0 0 0 1px var(--rule), 0 12px 32px -18px rgba(0, 0, 0, 0.7);
   padding: var(--sp-4);
 }
 .card > header {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin-bottom: var(--sp-4);
+  margin-bottom: var(--sp-3);
 }
 .icon {
   font-family: "Material Symbols Rounded";
@@ -104,12 +119,12 @@ p {
   align-items: center;
   justify-content: center;
   gap: var(--sp-2);
-  min-height: 36px;
+  min-height: 34px;
   padding: 0 var(--sp-3);
   border: 0;
   border-radius: var(--r-sm);
-  background: var(--booth-high);
-  box-shadow: inset 0 0 0 1px var(--rule);
+  background: rgba(255, 255, 255, 0.02);
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
   color: var(--ink-1);
   font: 500 13px var(--font-ui);
   cursor: pointer;
@@ -118,8 +133,8 @@ p {
   transition-timing-function: var(--ease);
 }
 .btn:hover:not(:disabled) {
-  box-shadow: inset 0 0 0 1px var(--rule-strong);
-  background: #202127;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.06);
 }
 .btn:active:not(:disabled) {
   scale: 0.96;
@@ -130,6 +145,7 @@ p {
 }
 .btn.ghost {
   background: transparent;
+  box-shadow: none;
 }
 .btn.tally {
   background: var(--tally);
@@ -137,9 +153,11 @@ p {
   box-shadow: none;
 }
 .btn.tally:hover:not(:disabled) {
-  background: #f8c262;
+  background: var(--tally-bright);
 }
-.btn:focus-visible,
+button:focus-visible,
+[role="tab"]:focus-visible,
+textarea:focus-visible,
 input:focus-visible,
 select:focus-visible {
   outline: 2px solid var(--tally);
@@ -148,14 +166,15 @@ select:focus-visible {
 
 input[type="text"],
 input[type="number"],
+input[type="password"],
 select {
-  min-height: 36px;
+  min-height: 34px;
   width: 100%;
   padding: 0 var(--sp-3);
   border: 0;
   border-radius: var(--r-sm);
-  background: var(--booth-inset);
-  box-shadow: inset 0 0 0 1px var(--rule);
+  background: rgba(0, 0, 0, 0.18);
+  box-shadow: inset 0 0 0 1px var(--rule-field);
   color: var(--ink-1);
   font: 13px var(--font-ui);
   user-select: text;
@@ -170,10 +189,69 @@ input[type="color"] {
   cursor: pointer;
 }
 input[type="range"] {
+  --fill: 50%;
+  appearance: none;
   width: 100%;
-  accent-color: var(--tally);
   height: 24px;
   margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--tally-bright) var(--fill), var(--ink-4) var(--fill));
+}
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  margin-top: -5.5px;
+  border-radius: 50%;
+  background: var(--tally-bright);
+  box-shadow: 0 0 0 3px rgba(248, 118, 112, 0.18);
+}
+input[type="range"]::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--ink-4);
+}
+input[type="range"]::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--tally-bright);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--tally-bright);
+}
+input[type="checkbox"]:not(.switch input) {
+  appearance: none;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1.5px var(--rule-strong);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+}
+input[type="checkbox"]:not(.switch input):checked {
+  background: var(--tally);
+  box-shadow: none;
+}
+input[type="checkbox"]:not(.switch input):checked::after {
+  content: "";
+  width: 9px;
+  height: 5px;
+  border: solid var(--tally-ink);
+  border-width: 0 0 2px 2px;
+  rotate: -45deg;
+  translate: 0 -1px;
 }
 
 .switch {
@@ -187,12 +265,12 @@ input[type="range"] {
 .switch input {
   appearance: none;
   flex: none;
-  width: 34px;
-  height: 20px;
+  width: 42px;
+  height: 24px;
   margin: 0;
   border-radius: 999px;
-  background: var(--booth-high);
-  box-shadow: inset 0 0 0 1px var(--rule-strong);
+  background: #3a3140;
+  box-shadow: inset 0 0 0 1px var(--rule);
   position: relative;
   cursor: pointer;
   transition: background-color 150ms var(--ease);
@@ -202,10 +280,10 @@ input[type="range"] {
   position: absolute;
   top: 3px;
   left: 3px;
-  width: 14px;
-  height: 14px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
-  background: var(--ink-2);
+  background: #cfc6cd;
   transition-property: translate, background-color;
   transition-duration: 150ms;
   transition-timing-function: var(--ease);
@@ -214,6 +292,6 @@ input[type="range"] {
   background: var(--tally);
 }
 .switch input:checked::after {
-  translate: 14px 0;
-  background: var(--tally-ink);
+  translate: 18px 0;
+  background: #fff;
 }

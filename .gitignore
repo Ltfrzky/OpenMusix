@@ -9,3 +9,4 @@ src-tauri/macos/
 
 release/
 graphify-out/
+.revamp-ui/

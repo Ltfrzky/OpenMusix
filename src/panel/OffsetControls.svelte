@@ -21,7 +21,7 @@
   const nudge = (d: number) => timing("nudge_track_offset", { deltaMs: d });
 </script>
 
-<section class="card">
+<section class="card timing">
   <header>
     <h2>Timing</h2>
     <p class="hint">Positive values show lines earlier.</p>
@@ -29,22 +29,21 @@
 
   <div class="row">
     <label for="global">All songs</label>
-    <div class="global-value">
-      <output class="num">{fmt(globalOffsetMs)}</output>
-      <button class="btn ghost" aria-label="Reset all songs" disabled={globalOffsetMs === 0} onclick={() => onGlobal(0)}>Reset</button>
-    </div>
+    <input
+      id="global"
+      type="range"
+      min="-2000"
+      max="2000"
+      step="50"
+      value={globalOffsetMs}
+      style="--fill: {((globalOffsetMs + 2000) / 4000) * 100}%"
+      aria-valuetext={fmt(globalOffsetMs)}
+      oninput={(e) => onGlobal(Number((e.currentTarget as HTMLInputElement).value))}
+      ondblclick={() => onGlobal(0)}
+    />
+    <output class="num">{fmt(globalOffsetMs)}</output>
+    <button class="btn" aria-label="Reset all songs" disabled={globalOffsetMs === 0} onclick={() => onGlobal(0)}>Reset</button>
   </div>
-  <input
-    id="global"
-    type="range"
-    min="-2000"
-    max="2000"
-    step="50"
-    value={globalOffsetMs}
-    aria-valuetext={fmt(globalOffsetMs)}
-    oninput={(e) => onGlobal(Number((e.currentTarget as HTMLInputElement).value))}
-    ondblclick={() => onGlobal(0)}
-  />
 
   <div class="row track">
     <span class="label">This song</span>
@@ -55,34 +54,57 @@
     <button class="btn" disabled={!hasTrack} onclick={() => nudge(-20)} aria-label="−20 ms">−20</button>
     <button class="btn" disabled={!hasTrack} onclick={() => nudge(20)} aria-label="+20 ms">+20</button>
     <button class="btn" disabled={!hasTrack} onclick={() => nudge(100)} aria-label="+100 ms">+100</button>
-    <button class="btn ghost" disabled={!hasTrack || trackOffsetMs === 0} onclick={() => timing("reset_track_offset")}>Reset</button>
+    <button class="btn reset" disabled={!hasTrack || trackOffsetMs === 0} onclick={() => timing("reset_track_offset")}>Reset</button>
   </div>
   {#if error}<p class="hint err" role="alert">{error}</p>{/if}
 </section>
 
 <style>
-  .row {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    margin-bottom: var(--sp-2);
+  .timing > header {
+    margin-bottom: 6px;
   }
-  .global-value {
-    display: flex;
-    align-items: baseline;
-    gap: var(--sp-2);
+  .row {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr) 64px auto;
+    align-items: center;
+    gap: var(--sp-3);
+    min-height: 30px;
+    padding-bottom: 8px;
+    box-shadow: inset 0 -1px 0 var(--rule);
+  }
+  .row output {
+    text-align: right;
+    color: var(--ink-1);
+    font-size: 14px;
   }
   .row.track {
-    margin-top: var(--sp-4);
+    grid-template-columns: 1fr auto;
+    margin-top: 6px;
+    padding-bottom: 0;
+    box-shadow: none;
   }
   label,
   .label {
-    color: var(--ink-2);
-    font-size: 13px;
+    color: var(--ink-1);
+    font-size: 14px;
+    font-weight: 500;
   }
   .nudges {
     display: grid;
     grid-template-columns: repeat(4, 1fr) auto;
-    gap: var(--sp-2);
+    gap: var(--sp-3);
+    margin-top: 6px;
+  }
+  .nudges .btn {
+    min-height: 30px;
+    font-size: 14px;
+  }
+  .reset {
+    margin-left: var(--sp-3);
+    padding: 0 var(--sp-4);
+  }
+  .err {
+    margin-top: var(--sp-2);
+    color: var(--onair-ink);
   }
 </style>

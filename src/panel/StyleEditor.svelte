@@ -39,28 +39,33 @@
 
 <section class="card">
   <header>
-    <h2>Look · {mode === "focus" ? "Focus" : "Widget"}</h2>
+    <div class="titlebar">
+      <h2>Look · {mode === "focus" ? "Focus" : "Widget"}</h2>
+      <div class="editing">
+        <span class="caption" aria-hidden="true">Editing</span>
+        <div class="seg mini" role="tablist" aria-label="Edit layout style">
+          {#each ["focus", "widget"] as m}
+            <button role="tab" aria-selected={mode === m} class:active={mode === m} onclick={() => onModeChange(m as Mode)}>{#if liveMode === m}<span class="live-dot" title="Live layout" aria-hidden="true"></span>{/if}{m === "focus" ? "Focus" : "Widget"}</button>
+          {/each}
+        </div>
+      </div>
+    </div>
     <p class="hint">{mode === liveMode ? "Changes apply to the live overlay right away." : `Applies to ${mode === "focus" ? "Focus" : "Widget"} sources; the live layout is ${liveMode === "focus" ? "Focus" : "Widget"}.`}</p>
   </header>
-
-  <div class="seg" role="tablist" aria-label="Edit layout style">
-    {#each ["focus", "widget"] as m}
-      <button role="tab" aria-selected={mode === m} class:active={mode === m} onclick={() => onModeChange(m as Mode)}>{m === "focus" ? "Focus" : "Widget"}</button>
-    {/each}
-  </div>
 
   <div class="presets">
     {#each Object.keys(PRESETS) as id (id)}
       {@const p = PRESETS[id as keyof typeof PRESETS]}
       <button class="preset" class:active={style.preset === id} onclick={() => applyPreset(id as keyof typeof PRESETS)}>
-        <span class="swatch" style="font-family: '{p.fontFamily} Variable'; color: {p.highlightColor}; background: {p.background === 'panel' ? 'rgba(12,12,16,.9)' : 'transparent'}">Aa</span>
         {presetNames[id as keyof typeof PRESETS]}
+        <span class="swatch" aria-hidden="true" style="font-family: '{p.fontFamily} Variable'; color: {p.highlightColor}; text-shadow: {id === 'neon' ? '0 0 12px ' + p.highlightColor : 'none'}">Aa</span>
+        {#if style.preset === id}<span class="check icon" aria-hidden="true">check</span>{/if}
       </button>
     {/each}
   </div>
 
   <div class="grid">
-    <label class="field wide">
+    <label class="field row wide">
       <span>Font</span>
       <select value={style.fontFamily} onchange={(e) => set("fontFamily", e.currentTarget.value)}>
         <optgroup label="Bundled">
@@ -74,23 +79,25 @@
       </select>
     </label>
 
-    <label class="field wide">
-      <span>Size <output class="num">{style.fontSizePx}px</output></span>
-      <input type="range" min="12" max="120" value={style.fontSizePx} oninput={(e) => set("fontSizePx", Number(e.currentTarget.value))} />
+    <label class="field slide wide">
+      <span>Size</span>
+      <input type="range" min="12" max="120" value={style.fontSizePx} style="--fill: {((style.fontSizePx - 12) / 108) * 100}%" oninput={(e) => set("fontSizePx", Number(e.currentTarget.value))} />
+      <output class="num">{style.fontSizePx}px</output>
     </label>
 
-    <label class="field wide">
-      <span>Lines shown <output class="num">{style.lineCount}</output></span>
-      <input type="range" min="1" max="9" value={style.lineCount} oninput={(e) => set("lineCount", Number(e.currentTarget.value))} />
+    <label class="field slide wide">
+      <span>Lines shown</span>
+      <input type="range" min="1" max="9" value={style.lineCount} style="--fill: {((style.lineCount - 1) / 8) * 100}%" oninput={(e) => set("lineCount", Number(e.currentTarget.value))} />
+      <output class="num">{style.lineCount}</output>
     </label>
 
     <div class="colors wide">
-      <label class="color"><input type="color" value={style.highlightColor} oninput={(e) => set("highlightColor", e.currentTarget.value)} /><span>Current line</span></label>
-      <label class="color"><input type="color" value={style.textColor} oninput={(e) => set("textColor", e.currentTarget.value)} /><span>Text</span></label>
-      <label class="color"><input type="color" value={toHex(style.dimColor)} oninput={(e) => set("dimColor", withAlpha(e.currentTarget.value, alphaOf(style.dimColor, 0.45)))} /><span>Other lines</span></label>
+      <label class="color"><span class="well"><input type="color" value={style.highlightColor} oninput={(e) => set("highlightColor", e.currentTarget.value)} /><span class="paint" style="background: {style.highlightColor}"></span></span><span>Current line</span></label>
+      <label class="color"><span class="well"><input type="color" value={style.textColor} oninput={(e) => set("textColor", e.currentTarget.value)} /><span class="paint" style="background: {style.textColor}"></span></span><span>Text</span></label>
+      <label class="color"><span class="well"><input type="color" value={toHex(style.dimColor)} oninput={(e) => set("dimColor", withAlpha(e.currentTarget.value, alphaOf(style.dimColor, 0.45)))} /><span class="paint" style="background: {style.dimColor}"></span></span><span>Other lines</span></label>
     </div>
 
-    <div class="field wide">
+    <div class="field row wide">
       <span>Text effect</span>
       <div class="seg">
         {#each effects as e (e.id)}
@@ -140,7 +147,7 @@
         <span class="hint" role="status">Dropped {cssReport.imports} @import rule(s) and {cssReport.urls} disallowed resource value(s).</span>
       {/if}
       {#if cssTooLarge}<span class="hint" role="alert">Custom CSS exceeds 32 KB and will not be applied or saved.</span>{/if}
-      <button type="button" onclick={() => set("customCss", "")} disabled={!style.customCss}>Reset CSS</button>
+      <button type="button" class="btn reset-css" onclick={() => set("customCss", "")} disabled={!style.customCss}>Reset CSS</button>
     </div>
   </div>
 </section>
@@ -167,8 +174,11 @@
 </script>
 
 <style>
-  [role="tablist"] {
-    margin-bottom: var(--sp-4);
+  .titlebar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
   }
   .presets {
     display: grid;
@@ -177,47 +187,65 @@
     margin-bottom: var(--sp-4);
   }
   .preset {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 6px;
-    padding: var(--sp-2) var(--sp-2) var(--sp-3);
+    justify-content: center;
+    min-height: 68px;
+    padding: var(--sp-2);
     border: 0;
-    border-radius: var(--r-md);
-    background: var(--booth-inset);
-    box-shadow: inset 0 0 0 1px var(--rule);
-    color: var(--ink-2);
-    font: 500 12px var(--font-ui);
+    border-radius: var(--r-sm);
+    background: var(--booth-high);
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
+    color: var(--ink-1);
+    font: 600 13.5px var(--font-ui);
     cursor: pointer;
-    transition-property: box-shadow, scale;
+    transition-property: box-shadow, scale, background-color;
     transition-duration: 150ms;
   }
   .preset:active {
     scale: 0.96;
   }
   .preset.active {
+    background: rgba(235, 103, 99, 0.12);
     box-shadow: inset 0 0 0 1.5px var(--tally);
-    color: var(--ink-1);
   }
-  .swatch {
-    width: 100%;
-    height: 40px;
+  .check {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 18px;
+    height: 18px;
     display: grid;
     place-items: center;
-    border-radius: 4px;
-    font-size: 20px;
-    font-weight: 700;
+    border-radius: 50%;
+    background: var(--tally);
+    color: var(--tally-ink);
+    font-size: 14px;
+    font-variation-settings: "FILL" 0, "wght" 700, "opsz" 20;
+  }
+  .swatch {
+    font-size: 26px;
+    line-height: 1.15;
+    font-weight: 600;
   }
   .grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: var(--sp-4) var(--sp-3);
+    gap: 14px var(--sp-3);
   }
   textarea {
     width: 100%;
     box-sizing: border-box;
     resize: vertical;
-    font: 12px/1.5 monospace;
+    padding: var(--sp-2) var(--sp-3);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: rgba(0, 0, 0, 0.18);
+    box-shadow: inset 0 0 0 1px var(--rule-field);
+    color: var(--ink-1);
+    font: 12px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace;
   }
   .wide {
     grid-column: 1 / -1;
@@ -227,31 +255,111 @@
     flex-direction: column;
     gap: var(--sp-2);
   }
-  .field > span {
-    display: flex;
-    justify-content: space-between;
-    color: var(--ink-2);
-    font-size: 13px;
+  .field > span,
+  .field > label {
+    color: var(--ink-1);
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .field.row {
+    display: grid;
+    grid-template-columns: 116px minmax(0, 1fr);
+    align-items: center;
+    gap: var(--sp-3);
+  }
+  .field.slide {
+    display: grid;
+    grid-template-columns: 116px minmax(0, 1fr) 52px;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+  .field.slide output {
+    text-align: right;
+    font-size: 14px;
+  }
+  .field > .hint {
+    color: var(--ink-3);
+    font-size: 12.5px;
+    font-weight: 400;
   }
   .colors {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: var(--sp-2);
+    margin-top: 4px;
   }
   .color {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
-    font-size: 12px;
+    gap: var(--sp-3);
+    font-size: 13.5px;
     color: var(--ink-2);
     cursor: pointer;
   }
+  .editing {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .caption {
+    color: var(--ink-3);
+    font-size: 12px;
+  }
+  .live-dot {
+    width: 6px;
+    height: 6px;
+    margin-right: 5px;
+    border-radius: 50%;
+    background: var(--live);
+  }
+  .seg.mini button {
+    display: inline-flex;
+    align-items: center;
+  }
+  /* The native picker shows only opaque hex; paint the real (possibly translucent) colour on top. */
+  .well {
+    position: relative;
+    display: inline-grid;
+    flex: none;
+    width: 25px;
+    height: 25px;
+    border-radius: 6px;
+    background: var(--booth-raised);
+  }
+  .paint {
+    position: absolute;
+    inset: 0;
+    border-radius: 6px;
+    box-shadow: inset 0 0 0 1px var(--rule-field);
+    pointer-events: none;
+  }
+  /* The picker stays clickable and focusable but invisible, so the paint shows the true colour. */
+  .well input[type="color"] {
+    opacity: 0;
+  }
+  .well:has(input:focus-visible) {
+    outline: 2px solid var(--tally);
+    outline-offset: 2px;
+  }
+  .color input[type="color"] {
+    width: 25px;
+    height: 25px;
+    border-radius: 6px;
+    overflow: hidden;
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
+  }
+  .color input[type="color"]::-webkit-color-swatch-wrapper {
+    padding: 0;
+  }
+  .color input[type="color"]::-webkit-color-swatch {
+    border: 0;
+    border-radius: 6px;
+  }
   .seg {
     display: flex;
-    padding: 3px;
-    border-radius: 11px;
-    background: var(--booth-inset);
-    box-shadow: inset 0 0 0 1px var(--rule);
+    border-radius: var(--r-sm);
+    background: rgba(255, 255, 255, 0.03);
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
   }
   .seg button {
     flex: 1;
@@ -259,8 +367,8 @@
     border: 0;
     border-radius: var(--r-sm);
     background: transparent;
-    color: var(--ink-3);
-    font: 500 12px var(--font-ui);
+    color: var(--ink-2);
+    font: 500 13px var(--font-ui);
     cursor: pointer;
     display: grid;
     place-items: center;
@@ -268,12 +376,21 @@
     transition-duration: 150ms;
   }
   .seg button.active {
-    background: var(--booth-high);
+    background: rgba(235, 103, 99, 0.2);
     color: var(--ink-1);
-    box-shadow: inset 0 0 0 1px var(--rule-strong);
+    box-shadow: inset 0 0 0 1px var(--tally);
+  }
+  .seg.mini button {
+    min-height: 26px;
+    padding: 0 10px;
+    font-size: 12px;
   }
   .switch span {
-    color: var(--ink-2);
-    font-size: 13px;
+    color: var(--ink-1);
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .reset-css {
+    align-self: flex-start;
   }
 </style>
