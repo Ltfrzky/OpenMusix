@@ -219,7 +219,7 @@ Audit of `feat/improvement-loop` @ `50bd5da` (2026-11-30), after Sprints 1–3. 
 | I-9 | Prune expired lyrics-cache files | Improvement | P2 | S | |
 | F-5 | Saved songs list: review and forget per-song offsets and hidden lyrics | Feature | P2 | M | RISKY |
 
-### B-9 · `/api/get` results skip the title/artist check, against the README promise
+### B-9 · Done · Sprint 4 · `/api/get` results skip the title/artist check, against the README promise
 - **Type:** Bug · **Priority:** P1 · **Effort:** S · **Risk:** not risky (a rejected record falls through to the already-strict `/api/search` step)
 - **Rationale:** The README promises "A match must agree on title, artist and duration". `passes_guard` (`src-tauri/src/lyrics/matching.rs:38-47`) returns `true` for `/api/get` records as soon as the duration is within 3 s; the title/artist comparison only runs when `from_search` is true. LRCLIB's `/api/get` can return a different record than the one asked for (e.g. a cover or karaoke upload with the same length), and F-2's own rationale lists this gap. `lrclib.rs:88-89` then publishes it. The existing tests only cover names for `from_search = true` (`search_requires_title_match`).
 - **Proposed change:** Apply the same name rules to both paths: cleaned titles equal, and artist keys non-empty with one containing the other. Keep the duration rule as is. A `/api/get` record that fails the names falls through to `/api/search`, which applies the same guard, so legitimate matches are not lost.
@@ -254,7 +254,7 @@ Audit of `feat/improvement-loop` @ `50bd5da` (2026-11-30), after Sprints 1–3. 
   - Migration still runs on the salvaged settings (a legacy file with `trackKeysMigrated` missing and one bad field still migrates the valid keys).
   - A salvaged load is persisted once so the bad value doesn't warn on every start. Existing `settings` tests pass.
 
-### I-8 · Search LRCLIB again with the primary artist for multi-artist tracks
+### I-8 · Done · Sprint 4 · Search LRCLIB again with the primary artist for multi-artist tracks
 - **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (the guard is unchanged; the extra request happens only on a miss)
 - **Rationale:** `lookup` (`src-tauri/src/lyrics/lrclib.rs:74-101`) sends the artist string unchanged to `/api/get` and `/api/search`. Spotify's source joins every artist (`playback/spotify.rs:61`, `"A, B"`), and many OS players do the same (`A & B`, `A; B`). The guard already accepts a record whose artist is contained in the query (`matching.rs:44`), so the only thing missing is a query that can return it. When LRCLIB indexes the song under the main artist only, `artist_name=A, B` finds nothing and the song gets `NotFound`, which is cached for 7 days (`cache.rs:9`). *The code path is certain; how often LRCLIB misses depends on the song, so verify with the mock, not the live service.*
 - **Proposed change:** If both lookups found nothing (not on a network error) and the artist contains a separator (`,`, `&`, `;`, ` x `, ` feat. `), run one more `/api/search` with the first artist only. The result still goes through `passes_guard(.., true)`, so the extra query can only add records whose artist overlaps. A pure `primary_artist(&str) -> Option<String>` returns `None` when there is no separator.
