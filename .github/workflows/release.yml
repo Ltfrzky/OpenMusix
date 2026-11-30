@@ -42,6 +42,7 @@ jobs:
           workspaces: src-tauri
       - run: npm ci
       - uses: tauri-apps/tauri-action@v0
+        id: tauri
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -50,3 +51,13 @@ jobs:
           releaseBody: See the README for setup. The builds are unsigned, so Windows SmartScreen and macOS Gatekeeper warn on first launch (on macOS, right-click the app and choose Open).
           releaseDraft: true
           args: ${{ matrix.args }}
+      - name: Portable zip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.tauri.outputs.releaseId }}
+        run: |
+          $zip = "OpenMusix_${{ github.ref_name }}_x64_portable.zip"
+          Compress-Archive -Path src-tauri/target/release/openmusix.exe -DestinationPath $zip
+          gh api --method POST -H "Content-Type: application/zip" --input $zip "https://uploads.github.com/repos/$env:GITHUB_REPOSITORY/releases/$env:RELEASE_ID/assets?name=$zip"
