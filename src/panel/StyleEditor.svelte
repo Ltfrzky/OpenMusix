@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { sanitizeCustomCss, MAX_CUSTOM_CSS_BYTES } from "../overlay/customCss";
   import { onMount } from "svelte";
   import type { Align, Background, Karaoke, Mode, Style, TextEffect } from "../lib/types";
   import { BUNDLED_FONTS, PRESETS } from "../lib/presets";
@@ -15,6 +16,8 @@
     }
   });
 
+  const cssReport = $derived(sanitizeCustomCss(style.customCss ?? ""));
+  const cssTooLarge = $derived(new TextEncoder().encode(style.customCss ?? "").length > MAX_CUSTOM_CSS_BYTES);
   const set = <K extends keyof Style>(k: K, v: Style[K]) => onChange({ ...style, [k]: v, preset: k === "preset" ? (v as string) : "custom" });
   const applyPreset = (id: keyof typeof PRESETS) => onChange({ ...PRESETS[id] });
   const presetNames: Record<keyof typeof PRESETS, string> = { spotlight: "Spotlight", glass: "Glass card", neon: "Neon" };
@@ -128,6 +131,17 @@
       <span>Show album art</span>
       <input type="checkbox" checked={style.showArt} onchange={(e) => set("showArt", e.currentTarget.checked)} />
     </label>
+    <div class="field wide">
+      <label for="custom-css">Custom CSS</label>
+      <textarea id="custom-css" aria-label="Custom CSS" rows="7" spellcheck="false"
+        value={style.customCss} oninput={(e) => set("customCss", e.currentTarget.value)}></textarea>
+      <span class="hint">Up to 32 KB per layout. Applies live to the preview and overlay.</span>
+      {#if cssReport.imports || cssReport.urls}
+        <span class="hint" role="status">Dropped {cssReport.imports} @import rule(s) and {cssReport.urls} remote url() value(s).</span>
+      {/if}
+      {#if cssTooLarge}<span class="hint" role="alert">Custom CSS exceeds 32 KB and will not be applied or saved.</span>{/if}
+      <button type="button" onclick={() => set("customCss", "")} disabled={!style.customCss}>Reset CSS</button>
+    </div>
   </div>
 </section>
 
@@ -198,6 +212,12 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: var(--sp-4) var(--sp-3);
+  }
+  textarea {
+    width: 100%;
+    box-sizing: border-box;
+    resize: vertical;
+    font: 12px/1.5 monospace;
   }
   .wide {
     grid-column: 1 / -1;

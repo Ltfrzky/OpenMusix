@@ -7,6 +7,21 @@ import StyleEditor, { alphaOf, toHex, withAlpha } from "./StyleEditor.svelte";
 vi.mock("./api", () => ({ api: { systemFonts: async () => [] } }));
 afterEach(cleanup);
 
+test.each(["focus", "widget"] as const)("custom CSS edits and resets selected %s layout and reports drops", async (mode) => {
+  const onChange = vi.fn();
+  const props = { mode, liveMode: "focus" as const, style: { ...PRESETS.spotlight }, onModeChange: () => {}, onChange };
+  const view = render(StyleEditor, props);
+  const css = '@IMPORT "remote.css"; .om-line { background: url(//host/x) }';
+  await fireEvent.input(view.getByLabelText("Custom CSS"), { target: { value: css } });
+  expect(onChange).toHaveBeenLastCalledWith({ ...props.style, preset: "custom", customCss: css });
+  await view.rerender({ ...props, style: { ...props.style, customCss: css } });
+  expect(view.container.querySelector('[role="status"]')?.textContent).toBe("Dropped 1 @import rule(s) and 1 remote url() value(s).");
+  await fireEvent.click(view.getByRole("button", { name: "Reset CSS" }));
+  expect(onChange).toHaveBeenLastCalledWith({ ...props.style, preset: "custom", customCss: "" });
+  await view.rerender(props);
+  expect(view.container.querySelector('[role="status"]')).toBeNull();
+});
+
 test.each([
   ["rgba(244,244,245,0.55)", 0.55],
   ["rgba(1, 2, 3, .4)", 0.4],

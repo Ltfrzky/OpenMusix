@@ -61,6 +61,7 @@ export interface Style {
   showArt: boolean;
   background: Background;
   karaoke: Karaoke;
+  customCss: string;
 }
 
 export interface Styles {

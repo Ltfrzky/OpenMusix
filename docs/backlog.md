@@ -540,7 +540,7 @@ Planned 2026-11-30 from a review of similar projects (obs-spotify-lyrics, LyricD
 | F-8 | Custom CSS for the overlay | Feature | P2 | M | RISKY | `settings.rs`, `overlay/OverlayApp.svelte`, `overlay/Overlay.svelte`, `panel/StyleEditor.svelte`, `README.md` |
 | F-9 | Public, documented WebSocket API | Feature | P2 | L | RISKY | `server.rs`, `api_ws.rs` (new), `settings.rs`, `panel/SettingsView.svelte`, `panel/ObsUrl.svelte`, `docs/websocket-api.md` (new), `README.md` |
 
-### F-8 · Sprint 8 · Custom CSS for the overlay — **RISKY** (user content injected into the overlay)
+### F-8 · Done · Sprint 8 · Custom CSS for the overlay — **RISKY** (user content injected into the overlay)
 - **Type:** Feature · **Priority:** P2 · **Effort:** M · **Risk:** RISKY: user-supplied text reaches the overlay page
 - **Seen in:** obs-spotify-lyrics: a "Simple" variables view plus a "Custom CSS" view with a live preview.
 - **Rationale:** The StyleEditor offers fixed fields (`Style` in `src-tauri/src/settings.rs`: font, size, three colours, effect, align, line count, art, background). Streamers who want their own animations, shadows, spacing or brand fonts can't get them. OBS's per-source "Custom CSS" box works only in OBS. TikTok LIVE Studio's Link source and the floating window have no such box, and the CSS is lost when the source is recreated.

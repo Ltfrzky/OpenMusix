@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::RwLock;
 
+pub const MAX_CUSTOM_CSS_BYTES: usize = 32 * 1024;
+
 pub const DEFAULT_PORT: u16 = 7878;
 pub const OFFSET_LIMIT_MS: i32 = 2000;
 
@@ -83,6 +85,16 @@ pub struct Style {
     pub background: Background,
     #[serde(default)]
     pub karaoke: Karaoke,
+    #[serde(default, deserialize_with = "deserialize_custom_css")]
+    pub custom_css: String,
+}
+
+fn deserialize_custom_css<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let css = String::deserialize(d)?;
+    if css.len() > MAX_CUSTOM_CSS_BYTES {
+        return Err(serde::de::Error::custom("custom CSS exceeds 32 KB"));
+    }
+    Ok(css)
 }
 
 impl Style {
@@ -101,6 +113,7 @@ impl Style {
             show_art: false,
             background: Background::Transparent,
             karaoke: Karaoke::Off,
+            custom_css: String::new(),
         }
     }
     /// Must equal `PRESETS.glass` in `src/lib/presets.ts`.
@@ -118,9 +131,11 @@ impl Style {
             show_art: true,
             background: Background::Panel,
             karaoke: Karaoke::Off,
+            custom_css: String::new(),
         }
     }
     fn clamp(&mut self) {
+        if self.custom_css.len() > MAX_CUSTOM_CSS_BYTES { self.custom_css.clear(); }
         self.line_count = self.line_count.clamp(1, 9);
         self.font_size_px = self.font_size_px.clamp(10, 160);
     }
@@ -721,6 +736,58 @@ mod tests {
         assert_eq!(json["nudgeLaterHotkey"], "Ctrl+Alt+F8");
         assert_eq!(SettingsStore::load(p).get(), saved);
     }
+    #[test] fn custom_css_defaults_and_roundtrips_per_layout() {
+        let defaults: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.styles.focus.custom_css, "");
+        assert_eq!(defaults.styles.widget.custom_css, "");
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.json");
+        let store = SettingsStore::load(path.clone());
+        let saved = store.update(|s| {
+            s.styles.focus.custom_css = ".om-line { color: red }".into();
+            s.styles.widget.custom_css = ".om-word { letter-spacing: 1px }".into();
+        }).unwrap();
+        assert_eq!(SettingsStore::load(path).get(), saved);
+    }
+
+    #[test] fn custom_css_invalid_or_oversized_salvaged_per_field() {
+        for bad in [serde_json::json!("x".repeat(MAX_CUSTOM_CSS_BYTES + 1)),
+                    serde_json::json!("é".repeat(MAX_CUSTOM_CSS_BYTES / 2 + 1)),
+                    serde_json::json!(42), serde_json::json!(null), serde_json::json!({})] {
+            let json = serde_json::json!({"styles": {
+                "focus": {"customCss": bad, "fontSizePx": 60, "effect": "outline", "karaoke": "words"},
+                "widget": {"customCss": "/* kept */", "fontSizePx": 35}
+            }});
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join("settings.json");
+            std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+            let saved = SettingsStore::load(path).get();
+            assert_eq!(saved.styles.focus.custom_css, "");
+            assert_eq!(saved.styles.focus.font_size_px, 60);
+            assert_eq!(saved.styles.focus.effect, TextEffect::Outline);
+            assert_eq!(saved.styles.focus.karaoke, Karaoke::Words);
+            assert_eq!(saved.styles.widget.custom_css, "/* kept */");
+            assert_eq!(saved.styles.widget.font_size_px, 35);
+            let mut corrupt = json;
+            corrupt["port"] = serde_json::json!("bad");
+            let recovered = salvage_settings(&serde_json::to_vec(&corrupt).unwrap()).unwrap();
+            assert_eq!(recovered.styles, saved.styles);
+        }
+    }
+
+    #[test] fn custom_css_byte_cap_applies_to_updates() {
+        let d = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(d.path().join("settings.json"));
+        let saved = store.update(|s| s.styles.focus.custom_css = "x".repeat(MAX_CUSTOM_CSS_BYTES)).unwrap();
+        assert_eq!(saved.styles.focus.custom_css.len(), MAX_CUSTOM_CSS_BYTES);
+        let saved = store.update(|s| {
+            s.styles.focus.custom_css.push('x');
+            s.styles.focus.font_size_px = 60;
+        }).unwrap();
+        assert!(saved.styles.focus.custom_css.is_empty());
+        assert_eq!(saved.styles.focus.font_size_px, 60);
+    }
+
     #[test] fn karaoke_defaults_roundtrips_and_salvages_per_field() {
         let defaults: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(defaults.styles.focus.karaoke, Karaoke::Off);

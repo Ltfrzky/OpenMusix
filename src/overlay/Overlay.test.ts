@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, render } from "@testing-library/svelte";
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 import Overlay from "./Overlay.svelte";
+import Monitor from "../panel/Monitor.svelte";
 import { PRESETS } from "../lib/presets";
 import type { LyricsStatus, Snapshot } from "../lib/types";
 
@@ -15,6 +16,47 @@ function snap(lyrics: LyricsStatus, over: Partial<Snapshot> = {}): Snapshot {
   };
 }
 const synced: LyricsStatus = { status: "ready", result: { kind: "synced", value: [{ timeMs: 0, text: "First line" }, { timeMs: 99999, text: "Later" }] } };
+
+test.each([false, true])("custom CSS is inert, filtered and updated live (monitor=%s)", async (monitor) => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  let snapshot = snap(synced);
+  snapshot.styles = { focus: { ...PRESETS.spotlight, customCss: '.om-line { color: red }' }, widget: { ...PRESETS.glass, customCss: '.om-widget { color: blue }' } };
+  const view = monitor
+    ? render(Monitor, { snapshot, mode: "focus", artBase: "" })
+    : render(Overlay, { snapshot });
+  const element = view.container.querySelector(".om-root style")!;
+  expect(element.textContent).toBe('.om-line { color: red }');
+  const malicious = '</style><script>window.pwned = true</script>';
+  snapshot = { ...snapshot, styles: { ...snapshot.styles, focus: { ...snapshot.styles.focus, customCss: malicious } } };
+  await view.rerender({ snapshot: { ...snapshot } });
+  expect(view.container.querySelector(".om-root style")).toBe(element);
+  expect(element.textContent).toBe(malicious);
+  expect(view.container.querySelector("script")).toBeNull();
+  snapshot = { ...snapshot, styles: { ...snapshot.styles, focus: { ...snapshot.styles.focus, customCss: '@import "remote.css"; .om-line { background: url(HTTPS://host/x) }' } } };
+  await view.rerender({ snapshot: { ...snapshot } });
+  expect(element.textContent).toBe('  .om-line { background:   }');
+  snapshot = { ...snapshot, styles: { ...snapshot.styles, focus: { ...snapshot.styles.focus, customCss: "" } } };
+  await view.rerender({ snapshot: { ...snapshot } });
+  expect(view.container.querySelector(".om-root style")).toBeNull();
+  view.unmount();
+  expect(element.isConnected).toBe(false);
+});
+
+test("custom CSS follows pinned layout and empty defaults add no style", async () => {
+  const snapshot = snap(synced);
+  const view = render(Overlay, { snapshot });
+  expect(view.container.querySelector(".om-root style")).toBeNull();
+  const styles = { focus: { ...PRESETS.spotlight, customCss: '.om-focus { color: red }' }, widget: { ...PRESETS.glass, customCss: '.om-widget { color: blue }' } };
+  await view.rerender({ snapshot: { ...snapshot, styles }, pinnedMode: "widget" });
+  expect(view.container.querySelectorAll(".om-root style")).toHaveLength(1);
+  expect(view.container.querySelector("style")?.textContent).toBe(styles.widget.customCss);
+  await view.rerender({ snapshot: { ...snapshot, styles }, pinnedMode: "focus" });
+  expect(view.container.querySelectorAll(".om-root style")).toHaveLength(1);
+  expect(view.container.querySelector("style")?.textContent).toBe(styles.focus.customCss);
+  const element = view.container.querySelector(".om-root style")!;
+  view.unmount();
+  expect(element.isConnected).toBe(false);
+});
 
 test("focus renders synced lines", () => {
   const { container, getByText } = render(Overlay, { snapshot: snap(synced) });

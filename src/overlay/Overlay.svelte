@@ -3,6 +3,7 @@
   import { PlaybackClock, effectivePosition } from "../lib/timing";
   import { currentLineIndex } from "../lib/lyricsIndex";
   import { cssText, styleVars } from "./styleVars";
+  import { customCss } from "./customCss";
   import FocusView from "./FocusView.svelte";
   import WidgetView from "./WidgetView.svelte";
 
@@ -80,6 +81,7 @@
 
 {#if snapshot && style && !(snapshot.hideWhenIdle && (np === null || (!preview && pausedLong)))}
   <div
+    use:customCss={style.customCss ?? ""}
     class="om-root"
     class:idle={disconnected || np === null}
     class:paused={np !== null && !np.isPlaying}
