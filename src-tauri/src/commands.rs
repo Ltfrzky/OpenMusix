@@ -369,7 +369,7 @@ pub async fn list_system_fonts() -> Vec<String> {
 }
 
 #[tauri::command]
-pub fn set_floating_window(app: AppHandle, ctx: Ctx<'_>, on: bool) -> Result<(), String> {
+pub async fn set_floating_window(app: AppHandle, ctx: Ctx<'_>, on: bool) -> Result<(), String> {
     let old = ctx.settings.get();
     let s = ctx.settings.update(|s| s.floating_window = on).map_err(err)?;
     apply_toggle(&ctx.settings, old.floating_window, on, |s| &mut s.floating_window, || {
@@ -389,6 +389,14 @@ pub fn show_main(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn window_creation_commands_return_futures() {
+        fn assert_future(_: impl std::future::Future) {}
+        fn check(app: AppHandle, ctx: Ctx<'_>) {
+            assert_future(set_floating_window(app.clone(), ctx.clone(), true));
+            assert_future(update_settings(app, ctx, serde_json::json!({})));
+        }
+        let _ = check;
+    }
     #[test] fn save_local_uses_snapshot_and_rejects_unsynced_or_idle() {
         use crate::lyrics::{LrclibClient, LyricsService, LyricsStatus};
         use crate::model::{LyricLine, LyricsResult, NowPlaying, Source, Track};
@@ -738,7 +746,7 @@ async fn spotify_connect_url(ctx: &AppCtx) -> Result<url::Url, String> {
 
 #[tauri::command]
 pub async fn spotify_disconnect(ctx: Ctx<'_>) -> Result<(), String> {
-    ctx.spotify.disconnect();
-    let _ = ctx.playback_tx.send(crate::playback::PlaybackEvent::Spotify(None)).await;
+    let generation = ctx.spotify.disconnect();
+    let _ = ctx.playback_tx.send(crate::playback::PlaybackEvent::Spotify { generation, snapshot: None }).await;
     Ok(())
 }

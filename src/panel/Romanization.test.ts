@@ -18,6 +18,7 @@ vi.mock("./api", () => ({
   onPacksChanged: vi.fn(async () => () => {}),
 }));
 import RomanizationSection from "./RomanizationSection.svelte";
+import { api, onPackProgress, onPacksChanged } from "./api";
 import NowPlayingCard from "./NowPlayingCard.svelte";
 
 const settings: Settings = {
@@ -28,6 +29,46 @@ const settings: Settings = {
   romanize: { enabled: false, display: "below" },
 };
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
+
+test.each(["installed", "installing"])("initial pack read cannot replace a newer %s event", async (state) => {
+  let resolve!: (value: PackInfo[]) => void;
+  vi.mocked(api.listPacks).mockImplementationOnce(() => new Promise((r) => { resolve = r; }));
+  const view = render(RomanizationSection, { settings, onSave: async () => null });
+  await tick();
+  vi.mocked(onPacksChanged).mock.calls.at(-1)![0](packs.map((p) => p.id === "zh" ? { ...p, state: "installed" } : p));
+  if (state === "installing") vi.mocked(onPackProgress).mock.calls.at(-1)![0]({ id: "zh", pct: 75 });
+  resolve(packs);
+  await tick();
+  expect(view.queryByText("Download")).toBeNull();
+  if (state === "installing") expect(view.getByText("75%")).toBeTruthy();
+});
+
+test("pack reads wait for both listeners to register", async () => {
+  let resolve!: (off: () => void) => void;
+  vi.mocked(onPackProgress).mockImplementationOnce(() => new Promise((r) => { resolve = r; }));
+  vi.mocked(api.listPacks).mockClear();
+  render(RomanizationSection, { settings, onSave: async () => null });
+  await tick();
+  expect(api.listPacks).not.toHaveBeenCalled();
+  resolve(() => {});
+  await tick();
+  expect(api.listPacks).toHaveBeenCalledTimes(1);
+});
+
+test("an older pack refresh cannot replace a newer refresh", async () => {
+  const view = render(RomanizationSection, { settings, onSave: async () => null });
+  await tick();
+  let resolve!: (value: PackInfo[]) => void;
+  vi.mocked(api.listPacks).mockImplementationOnce(() => new Promise((r) => { resolve = r; }));
+  await fireEvent.click(view.getByText("Remove"));
+  await tick();
+  vi.mocked(api.listPacks).mockResolvedValueOnce(packs.map((p) => p.id === "ja" ? { ...p, state: "notInstalled" } : p));
+  await fireEvent.click(view.getByText("Remove"));
+  await tick();
+  resolve(packs);
+  await tick();
+  expect(view.queryByText("Remove")).toBeNull();
+});
 
 beforeEach(() => {
   installPack.mockClear();

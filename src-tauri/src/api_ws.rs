@@ -180,8 +180,12 @@ async fn send_deadline(send: impl std::future::Future<Output = Result<(), axum::
     )
 }
 
-pub async fn pump(mut socket: WebSocket, hub: Arc<Hub>, base: String, mut auth: Option<tokio::sync::watch::Receiver<()>>) {
+pub async fn pump(mut socket: WebSocket, hub: Arc<Hub>, base: String, mut auth: Option<tokio::sync::watch::Receiver<()>>, mut shutdown: tokio::sync::watch::Receiver<bool>) {
     tokio::select! {
+        biased;
+        _ = crate::server::cancelled(&mut shutdown) => {
+            let _ = tokio::time::timeout(Duration::from_secs(1), socket.send(Message::Close(None))).await;
+        }
         _ = pump_events(&mut socket, hub, base) => {}
         _ = async {
             match &mut auth {

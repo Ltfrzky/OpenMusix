@@ -67,7 +67,7 @@ impl LrclibClient {
 
     /// GET returning `Ok(None)` on 404 and `Err` on transport/5xx/parse failure.
     async fn fetch(&self, url: Url) -> Result<Option<serde_json::Value>, LyricsError> {
-        let resp = self.http.get(url).send().await.map_err(|e| LyricsError::Network(e.to_string()))?;
+        let mut resp = self.http.get(url).send().await.map_err(|e| LyricsError::Network(e.to_string()))?;
         let status = resp.status();
         if status == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
@@ -75,7 +75,15 @@ impl LrclibClient {
         if !status.is_success() {
             return Err(LyricsError::Network(format!("HTTP {status}")));
         }
-        resp.json::<serde_json::Value>().await.map(Some).map_err(|e| LyricsError::Network(e.to_string()))
+        const MAX_RESPONSE_BYTES: usize = 8 * crate::lrc::MAX_INPUT_BYTES;
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| LyricsError::Network(e.to_string()))? {
+            if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
+                return Err(LyricsError::Network("LRCLIB response too large".into()));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body).map(Some).map_err(|e| LyricsError::Network(e.to_string()))
     }
 
     async fn search(&self, q: &Track, title: &str, artist: &str) -> Result<Vec<LrclibRecord>, LyricsError> {
@@ -146,6 +154,15 @@ impl LrclibClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test] async fn oversized_response_is_rejected() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        let server = MockServer::start().await;
+        Mock::given(method("GET")).respond_with(ResponseTemplate::new(200)
+            .set_body_string("x".repeat(8 * crate::lrc::MAX_INPUT_BYTES + 1))).mount(&server).await;
+        let client = LrclibClient::new(Url::parse(&server.uri()).unwrap());
+        assert!(matches!(client.fetch(Url::parse(&server.uri()).unwrap()).await,
+            Err(LyricsError::Network(e)) if e == "LRCLIB response too large"));
+    }
     use crate::lyrics::matching::tests::trk;
     use serde_json::json;
     use wiremock::matchers::{header_regex, method, path, query_param};

@@ -33,9 +33,10 @@ pub struct AppCtx {
 impl AppCtx {
     /// Re-project settings into the hub (mode, styles, offsets, flags).
     pub fn sync_settings(&self) {
-        let s = self.settings.get();
-        self.hub.set_api_token(s.api_token.clone());
-        self.hub.modify(|snap| project_settings(&s, snap));
+        self.settings.with_current(|s| {
+            self.hub.set_api_token(s.api_token.clone());
+            self.hub.modify(|snap| project_settings(s, snap));
+        });
     }
 
     /// Recompute romanization for what the hub shows now. The original lyrics are already on screen;
@@ -128,17 +129,24 @@ async fn run_pipeline_with_delays(
 ) {
     let mut win: Option<SourceSnapshot> = None;
     let mut sp: Option<SourceSnapshot> = None;
+    let mut sp_generation = 0;
     let mut resolved: Option<(String, Option<u64>)> = None;
     // Bumped for every lookup; a lookup may publish only while it is still the latest.
     let generation = Arc::new(AtomicU64::new(0));
     while let Some(ev) = rx.recv().await {
         let mut reload_key = None;
+        let auth_generation = ctx.spotify.generation();
+        if sp_generation != *auth_generation { sp = None; }
         match ev {
             PlaybackEvent::System(s) => {
                 win = s;
                 ctx.system_changed.notify_one();
             }
-            PlaybackEvent::Spotify(s) => sp = s,
+            PlaybackEvent::Spotify { generation, snapshot } => {
+                if generation != *auth_generation { continue; }
+                sp_generation = generation;
+                sp = snapshot;
+            }
             PlaybackEvent::ReloadLyrics { track_key } => reload_key = Some(track_key),
         }
         let merged = merge(win.as_ref(), sp.as_ref());
@@ -165,8 +173,7 @@ async fn run_pipeline_with_delays(
                 ctx.hub.modify(|s| s.lyrics = LyricsStatus::Error);
                 continue;
             }
-        let settings = ctx.settings.get();
-        ctx.hub.modify(|snap| {
+        ctx.settings.with_current(|settings| ctx.hub.modify(|snap| {
             snap.now_playing = merged.now.clone();
             if snap.track_key != key || lookup {
                 snap.track_key = key.clone();
@@ -174,8 +181,9 @@ async fn run_pipeline_with_delays(
                 snap.roman = None;
                 snap.roman_missing.clear();
             }
-            project_settings(&settings, snap);
-        });
+            project_settings(settings, snap);
+        }));
+        drop(auth_generation);
         if lookup {
             let (Some(now), Some(key)) = (merged.now, key) else { continue };
             resolved = Some((key, duration));
@@ -224,6 +232,27 @@ pub async fn forward_to_panel(app: AppHandle, hub: Arc<Hub>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn disconnected_session_cannot_publish_queued_playback() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(root.path(), "http://127.0.0.1:9");
+        let old = *ctx.spotify.generation();
+        let current = ctx.spotify.disconnect();
+        let (tx, rx) = mpsc::channel(16);
+        tx.send(PlaybackEvent::Spotify { generation: current, snapshot: None }).await.unwrap();
+        tx.send(PlaybackEvent::Spotify { generation: old, snapshot: Some(song("Stale")) }).await.unwrap();
+        drop(tx);
+        run_pipeline_with_delays(ctx.clone(), rx, &[], Duration::ZERO, 0).await;
+        assert!(ctx.hub.current().now_playing.is_none());
+        ctx.spotify.begin("new-client", 7878);
+        let fresh = *ctx.spotify.generation();
+        let (tx, rx) = mpsc::channel(16);
+        tx.send(PlaybackEvent::Spotify { generation: fresh, snapshot: Some(song("Fresh")) }).await.unwrap();
+        tx.send(PlaybackEvent::Spotify { generation: current, snapshot: None }).await.unwrap();
+        drop(tx);
+        run_pipeline_with_delays(ctx.clone(), rx, &[], Duration::ZERO, 0).await;
+        assert_eq!(ctx.hub.current().now_playing.unwrap().track.title, "Fresh");
+    }
     fn prev(k: &str, d: Option<u64>) -> (String, Option<u64>) { (k.to_string(), d) }
     #[test] fn first_track_resolves() { assert!(needs_resolve(None, "a|b", None)); }
     #[test] fn same_track_same_duration_does_not() { assert!(!needs_resolve(Some(&prev("a|b", Some(200_000))), "a|b", Some(201_000))); }

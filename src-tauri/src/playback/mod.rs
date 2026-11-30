@@ -28,7 +28,7 @@ pub struct SourceSnapshot {
 pub enum PlaybackEvent {
     /// The OS media session.
     System(Option<SourceSnapshot>),
-    Spotify(Option<SourceSnapshot>),
+    Spotify { generation: u64, snapshot: Option<SourceSnapshot> },
     /// Retry lyrics only if this track is still current when the request is handled.
     ReloadLyrics { track_key: String },
 }

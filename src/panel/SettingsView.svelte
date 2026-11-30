@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Settings } from "../lib/types";
-  import { onDestroy, type Snippet } from "svelte";
+  import { onDestroy, untrack, type Snippet } from "svelte";
   import { api } from "./api";
   import ApiAccess from "./ApiAccess.svelte";
   import SavedSongs from "./SavedSongs.svelte";
@@ -17,6 +17,7 @@
   let portDraft = $state(0);
   let portInput: HTMLInputElement | undefined = $state();
   let portRevision = 0;
+  let portDirty = false;
   let portNote: string | null = $state(null);
   let hotkeyError: string | null = $state(null);
   type HotkeyField = "hotkey" | "nudgeEarlierHotkey" | "nudgeLaterHotkey";
@@ -39,8 +40,10 @@
     saveError = await onSave(patch);
   }
 
+  const savedPort = $derived(settings.port);
   $effect(() => {
-    portDraft = settings.port;
+    const saved = savedPort;
+    untrack(() => { if (!portDirty) portDraft = saved; });
   });
   $effect(() => {
     if (focusPort && portInput) {
@@ -59,6 +62,7 @@
     const revision = ++portRevision;
     const e = await onSave({ port: p });
     if (revision !== portRevision) return;
+    if (!e) portDirty = false;
     portNote = e ?? `Now on ${p}. Update the URL in your OBS Browser Source and, if connected, the Spotify redirect URI.`;
   }
 
@@ -112,7 +116,7 @@
     <div class="field">
       <label for="port">Local port</label>
       <div class="inline">
-        <input id="port" type="number" min="1" max="65535" bind:value={portDraft} bind:this={portInput} oninput={() => { portNote = null; portRevision++; }} onkeydown={(e) => e.key === "Enter" && applyPort()} />
+        <input id="port" type="number" min="1" max="65535" bind:value={portDraft} bind:this={portInput} oninput={() => { portDirty = true; portNote = null; portRevision++; }} onkeydown={(e) => e.key === "Enter" && applyPort()} />
         <button class="btn" onclick={applyPort} disabled={portDraft === settings.port}>Apply</button>
       </div>
       <p class="hint">{portNote ?? "OBS and the Spotify redirect use this port. Default 7878."}</p>

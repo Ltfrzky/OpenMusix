@@ -77,12 +77,11 @@ fn strip_artist_prefix<'a>(title: &'a str, artist: &str) -> &'a str {
             continue;
         }
         for sep in [" - ", " \u{2013} ", " \u{2014} "] {
-            let prefix = format!("{a}{sep}");
-            if title.len() > prefix.len()
-                && title.is_char_boundary(prefix.len())
-                && match_key(&title[..prefix.len()]) == match_key(&prefix)
-            {
-                return &title[prefix.len()..];
+            for (index, _) in title.match_indices(sep) {
+                let tail = &title[index + sep.len()..];
+                if !tail.is_empty() && match_key(&title[..index]) == match_key(&a) {
+                    return tail;
+                }
             }
         }
     }
@@ -137,6 +136,14 @@ pub fn track_key(t: &Track) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn artist_prefix_uses_normalized_segment() {
+        for (title, artist) in [
+            ("Beyonc\u{e9} - Halo", "Beyonce\u{301}"),
+            ("Beyonce\u{301} - Halo", "Beyonc\u{e9}"),
+            ("A - B - Halo", "A - B"),
+            ("Beyonc\u{e9} \u{2014} Halo", "Beyonce\u{301}"),
+        ] { assert_eq!(clean_title(title, artist), "Halo"); }
+    }
 
     #[test] fn nested_bracket_key_repair_only_removes_old_regex_leftovers() {
         for (key, want) in [

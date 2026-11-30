@@ -75,8 +75,11 @@ struct Access {
 }
 
 pub struct SpotifyAuth {
+    generation: Mutex<u64>,
     keyring_user: String,
     http: reqwest::Client,
+    #[cfg(test)]
+    token_url: String,
     pending: Mutex<Option<Pending>>,
     access: Mutex<Option<Access>>,
     connected: watch::Sender<bool>,
@@ -108,8 +111,11 @@ impl SpotifyAuth {
     pub fn with_keyring_user(user: &str) -> Self {
         let connected = keyring_entry_for(user).and_then(|e| e.get_password().map_err(|e| AuthError::Other(e.to_string()))).is_ok();
         Self {
+            generation: Mutex::new(0),
             keyring_user: user.to_string(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(10)).build().expect("http client"),
+            #[cfg(test)]
+            token_url: TOKEN.into(),
             pending: Mutex::new(None),
             access: Mutex::new(None),
             connected: watch::Sender::new(connected),
@@ -139,6 +145,9 @@ impl SpotifyAuth {
 
     /// Start a login; returns the URL to open in the browser.
     pub fn begin(&self, client_id: &str, port: u16) -> Url {
+        // A new login also supersedes callbacks and polls from the previous session.
+        let mut generation = self.generation();
+        *generation += 1;
         let verifier = new_verifier();
         let state = new_verifier()[..24].to_string();
         let url = authorize_url(client_id, port, &pkce_challenge(&verifier), &state);
@@ -147,7 +156,15 @@ impl SpotifyAuth {
         url
     }
 
-    pub fn disconnect(&self) {
+    pub fn disconnect(&self) -> u64 {
+        let mut generation = self.generation.lock().unwrap();
+        *generation += 1;
+        self.disconnect_inner();
+        *generation
+    }
+
+    fn disconnect_inner(&self) {
+        *self.pending.lock().unwrap() = None;
         if let Ok(e) = self.keyring_entry() {
             let _ = e.delete_credential();
         }
@@ -155,8 +172,24 @@ impl SpotifyAuth {
         self.connected.send_replace(false);
     }
 
+    pub(crate) fn generation(&self) -> std::sync::MutexGuard<'_, u64> {
+        self.generation.lock().unwrap()
+    }
+
+    pub(crate) fn disconnect_generation(&self, expected: u64) {
+        let mut generation = self.generation();
+        if *generation == expected {
+            *generation += 1;
+            self.disconnect_inner();
+        }
+    }
+
     async fn token_request(&self, form: &[(&str, &str)]) -> Result<TokenResponse, AuthError> {
-        let resp = self.http.post(TOKEN).form(form).send().await.map_err(|e| AuthError::Other(e.to_string()))?;
+        #[cfg(not(test))]
+        let endpoint = TOKEN;
+        #[cfg(test)]
+        let endpoint = &self.token_url;
+        let resp = self.http.post(endpoint).form(form).send().await.map_err(|e| AuthError::Other(e.to_string()))?;
         if resp.status().is_success() {
             return resp.json().await.map_err(|e| AuthError::Other(e.to_string()));
         }
@@ -167,17 +200,21 @@ impl SpotifyAuth {
         Err(AuthError::Other(text))
     }
 
-    fn store(&self, t: TokenResponse) -> Result<String, AuthError> {
+    fn store(&self, t: TokenResponse, expected: u64, login: bool) -> Result<String, AuthError> {
+        let generation = self.generation();
+        if *generation != expected { return Err(AuthError::NotConnected); }
         if let Some(r) = &t.refresh_token {
             self.keyring_entry()?.set_password(r).map_err(|e| AuthError::Other(e.to_string()))?;
         }
         *self.access.lock().unwrap() =
             Some(Access { token: t.access_token.clone(), expires_at: Instant::now() + Duration::from_secs(t.expires_in) });
+        if login { self.connected.send_replace(true); }
         Ok(t.access_token)
     }
 
     /// Cached access token, refreshed 60 s before expiry. A revoked grant disconnects.
     pub async fn access_token(&self, client_id: &str) -> Result<String, AuthError> {
+        let expected = *self.generation();
         if let Some(a) = self.access.lock().unwrap().as_ref()
             && a.expires_at > Instant::now() + Duration::from_secs(60) {
                 return Ok(a.token.clone());
@@ -185,9 +222,9 @@ impl SpotifyAuth {
         let refresh = self.keyring_entry()?.get_password().map_err(|_| AuthError::NotConnected)?;
         let form = [("grant_type", "refresh_token"), ("refresh_token", refresh.as_str()), ("client_id", client_id)];
         match self.token_request(&form).await {
-            Ok(t) => self.store(t),
+            Ok(t) => self.store(t, expected, false),
             Err(AuthError::Revoked) => {
-                self.disconnect();
+                self.disconnect_generation(expected);
                 Err(AuthError::Revoked)
             }
             Err(e) => Err(e),
@@ -195,8 +232,9 @@ impl SpotifyAuth {
     }
 
     /// Forget the cached access token (after a 401).
-    pub fn invalidate(&self) {
-        *self.access.lock().unwrap() = None;
+    pub fn invalidate(&self, expected: u64) {
+        let generation = self.generation();
+        if *generation == expected { *self.access.lock().unwrap() = None; }
     }
 
     pub(crate) async fn finish(&self, code: Option<String>, state: Option<String>, error: Option<String>) -> String {
@@ -204,7 +242,8 @@ impl SpotifyAuth {
             return page("Spotify was not connected", &format!("Spotify said: {e}. You can close this tab."));
         }
         // Peek before taking: a forged callback (wrong state) must not cancel the real login.
-        let p = {
+        let (p, expected) = {
+            let generation = self.generation();
             let mut guard = self.pending.lock().unwrap();
             match guard.as_ref() {
                 None => return page("Link expired", "Start Connect Spotify again from OpenMusix."),
@@ -215,7 +254,7 @@ impl SpotifyAuth {
                 Some(p) if state.as_deref() != Some(p.state.as_str()) => {
                     return page("Something didn't match", "Start Connect Spotify again from OpenMusix.");
                 }
-                Some(_) => guard.take().expect("checked above"),
+                Some(_) => (guard.take().expect("checked above"), *generation),
             }
         };
         let Some(code) = code else { return page("Spotify was not connected", "No authorization code was returned.") };
@@ -227,9 +266,8 @@ impl SpotifyAuth {
             ("client_id", p.client_id.as_str()),
             ("code_verifier", p.verifier.as_str()),
         ];
-        match self.token_request(&form).await.and_then(|t| self.store(t)) {
+        match self.token_request(&form).await.and_then(|t| self.store(t, expected, true)) {
             Ok(_) => {
-                self.connected.send_replace(true);
                 page("Spotify connected", "You can close this tab and go back to OpenMusix.")
             }
             Err(e) => page("Spotify was not connected", &e.to_string()),
@@ -257,6 +295,45 @@ impl OAuthCallback for SpotifyAuth {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test] async fn disconnect_rejects_in_flight_login_and_pending_callback() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)
+            .set_body_json(serde_json::json!({"access_token":"late", "expires_in":3600}))
+            .set_delay(Duration::from_millis(100))).mount(&server).await;
+        let mut auth = SpotifyAuth::with_keyring_user("test-disconnect-login");
+        auth.token_url = server.uri();
+        let auth = std::sync::Arc::new(auth);
+        let url = auth.begin("cid", 7878);
+        let state = url.query_pairs().find(|(key, _)| key == "state").unwrap().1.into_owned();
+        let task_auth = auth.clone();
+        let task = tokio::spawn(async move { task_auth.finish(Some("code".into()), Some(state), None).await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while server.received_requests().await.unwrap().is_empty() { tokio::task::yield_now().await; }
+        }).await.unwrap();
+        auth.disconnect();
+        assert!(task.await.unwrap().contains("not connected"));
+        assert!(!auth.is_connected());
+        assert!(auth.access.lock().unwrap().is_none());
+        auth.begin("cid", 7878);
+        auth.disconnect();
+        assert!(!auth.has_pending());
+        assert!(auth.finish(Some("code".into()), None, None).await.contains("Link expired"));
+    }
+
+    #[test] fn disconnect_rejects_late_refresh_and_revocation() {
+        let auth = SpotifyAuth::with_keyring_user("test-disconnect-refresh");
+        let old = *auth.generation();
+        auth.disconnect();
+        for login in [false, true] {
+            assert!(matches!(auth.store(TokenResponse { access_token: "late".into(), expires_in: 3600,
+                refresh_token: Some("must not be stored".into()) }, old, login), Err(AuthError::NotConnected)));
+        }
+        auth.force_connected();
+        auth.disconnect_generation(old);
+        assert!(auth.is_connected(), "an old revocation cannot disconnect a newer session");
+        assert!(auth.access.lock().unwrap().is_none());
+    }
     #[test] fn rfc7636_vector() {
         assert_eq!(pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
     }

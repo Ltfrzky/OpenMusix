@@ -43,6 +43,32 @@ beforeEach(() => { order.length = 0; updateSettings.mockReset().mockImplementati
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 
+test.each(["save", "read", "recovery"])("an older %s reply cannot restore a revoked token", async (source) => {
+  const view = render(App);
+  releaseListen();
+  await tick();
+  let resolve!: (value: typeof settings) => void;
+  const pending = new Promise<typeof settings>((r) => { resolve = r; });
+  if (source === "read") {
+    vi.mocked(api.getSettings).mockImplementationOnce(async () => await pending as Awaited<ReturnType<typeof api.getSettings>>);
+    await fireEvent.click(view.getByRole("button", { name: /Settings/ }));
+  } else {
+    if (source === "recovery") {
+      updateSettings.mockRejectedValueOnce("Save failed");
+      vi.mocked(api.getSettings).mockImplementationOnce(async () => await pending as Awaited<ReturnType<typeof api.getSettings>>);
+    } else updateSettings.mockImplementationOnce(() => pending);
+    await fireEvent.click(view.getByRole("button", { name: /Show read-along/ }));
+    await tick();
+  }
+  await fireEvent.click(view.getByText("Regenerate token"));
+  await tick();
+  const token = (view.getByLabelText("API token") as HTMLInputElement).value;
+  expect(token).not.toBe(settings.apiToken);
+  resolve(settings);
+  await tick();
+  expect((view.getByLabelText("API token") as HTMLInputElement).value).toBe(token);
+});
+
 test("snapshot is fetched only after the event listener is registered", async () => {
   render(App);
   await tick();

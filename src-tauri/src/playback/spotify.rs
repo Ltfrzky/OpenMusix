@@ -133,10 +133,11 @@ async fn publish_poll(
     last: &mut Option<Option<SourceSnapshot>>,
     snap: Option<SourceSnapshot>,
     tx: &mpsc::Sender<PlaybackEvent>,
+    generation: u64,
 ) -> bool {
     if last.as_ref().is_none_or(|old| changed_beyond_drift(old.as_ref(), snap.as_ref())) {
         *last = Some(snap.clone());
-        return tx.send(PlaybackEvent::Spotify(snap)).await.is_ok();
+        return tx.send(PlaybackEvent::Spotify { generation, snapshot: snap }).await.is_ok();
     }
     true
 }
@@ -151,9 +152,10 @@ async fn publish_success(
     snap: Option<SourceSnapshot>,
     now: Instant,
     tx: &mpsc::Sender<PlaybackEvent>,
+    generation: u64,
 ) -> bool {
     *last_success = Some(now);
-    publish_poll(last, snap, tx).await
+    publish_poll(last, snap, tx, generation).await
 }
 
 async fn expire_stale(
@@ -161,10 +163,11 @@ async fn expire_stale(
     last_success: Option<Instant>,
     now: Instant,
     tx: &mpsc::Sender<PlaybackEvent>,
+    generation: u64,
 ) -> bool {
     let playing = last.as_ref().and_then(Option::as_ref).is_some_and(|s| s.is_playing);
     if last_success.is_some_and(|t| is_stale(now.duration_since(t), playing)) {
-        return publish_poll(last, None, tx).await;
+        return publish_poll(last, None, tx, generation).await;
     }
     true
 }
@@ -175,6 +178,7 @@ async fn with_expiry<F: std::future::Future>(
     last: &mut Option<Option<SourceSnapshot>>,
     last_success: Option<Instant>,
     tx: &mpsc::Sender<PlaybackEvent>,
+    generation: u64,
 ) -> Option<F::Output> {
     tokio::pin!(future);
     loop {
@@ -191,7 +195,7 @@ async fn with_expiry<F: std::future::Future>(
             biased;
             result = &mut future => return Some(result),
             _ = expiry => {
-                if !expire_stale(last, last_success, Instant::now(), tx).await {
+                if !expire_stale(last, last_success, Instant::now(), tx, generation).await {
                     return None;
                 }
             }
@@ -225,12 +229,20 @@ pub async fn run_poller(
     let mut connected = auth.watch_connected();
     let mut last: Option<Option<SourceSnapshot>> = None;
     let mut last_success = None;
+    let mut last_generation = *auth.generation();
     loop {
+        let generation = *auth.generation();
+        if generation != last_generation {
+            last_generation = generation;
+            last = None;
+            last_success = None;
+            if tx.send(PlaybackEvent::Spotify { generation, snapshot: None }).await.is_err() { return; }
+        }
         let cid = client_id();
         if !*connected.borrow_and_update() || cid.is_none() {
             last_success = None;
             if last.take().is_some() {
-                let _ = tx.send(PlaybackEvent::Spotify(None)).await;
+                let _ = tx.send(PlaybackEvent::Spotify { generation, snapshot: None }).await;
             }
             tokio::select! {
                 _ = connected.changed() => {}
@@ -244,20 +256,21 @@ pub async fn run_poller(
             let token = auth.access_token(&cid).await?;
             let mut res = poll_once(&http, &token).await;
             if matches!(res, Poll::Unauthorized) {
-                auth.invalidate();
+                auth.invalidate(generation);
                 if let Ok(t) = auth.access_token(&cid).await {
                     res = poll_once(&http, &t).await;
                 }
             }
             Ok::<_, AuthError>(res)
         };
-        let Some(result) = with_expiry(request, &mut last, last_success, &tx).await else {
+        let Some(result) = with_expiry(request, &mut last, last_success, &tx, generation).await else {
             return;
         };
+        if *auth.generation() != generation { continue; }
         match result {
             Ok(res) => match res {
                 Poll::Ok(snap) => {
-                    if !publish_success(&mut last, &mut last_success, snap, Instant::now(), &tx).await {
+                    if !publish_success(&mut last, &mut last_success, snap, Instant::now(), &tx, generation).await {
                         return;
                     }
                 }
@@ -268,7 +281,7 @@ pub async fn run_poller(
             // Manager) must disconnect too, or this loop would spin without ever waiting.
             Err(AuthError::Revoked) => continue,
             Err(AuthError::NotConnected) => {
-                auth.disconnect();
+                auth.disconnect_generation(generation);
                 continue;
             }
             Err(e) => {
@@ -279,7 +292,7 @@ pub async fn run_poller(
         let delay = next_poll_delay(*spotify_used.borrow_and_update(), retry_after);
         let rate_limited = retry_after.is_some();
         let wait = wait_for_next_poll(delay, rate_limited, &mut spotify_used, &wake);
-        if with_expiry(wait, &mut last, last_success, &tx).await.is_none() {
+        if with_expiry(wait, &mut last, last_success, &tx, generation).await.is_none() {
             return;
         }
     }
@@ -333,26 +346,26 @@ mod tests {
         let mut success = None;
         let start = Instant::now();
         let first = parse_currently_playing(200, TRACK, 5000);
-        assert!(publish_success(&mut last, &mut success, first.clone(), start, &tx).await);
+        assert!(publish_success(&mut last, &mut success, first.clone(), start, &tx, 0).await);
         rx.try_recv().unwrap();
         for (n, body) in ["{oops", "", "<html>"].into_iter().enumerate() {
             let now = start + Duration::from_secs((n as u64 + 1) * 10);
             // Apply the same success-only publication rule as run_poller.
             if let Poll::Ok(snap) = classify_reply(200, Ok::<_, ()>(body.into()), None, 5000) {
-                assert!(publish_success(&mut last, &mut success, snap, now, &tx).await);
+                assert!(publish_success(&mut last, &mut success, snap, now, &tx, 0).await);
             }
             assert_eq!(last, Some(first.clone()));
             assert_eq!(success, Some(start));
-            assert!(expire_stale(&mut last, success, now, &tx).await);
+            assert!(expire_stale(&mut last, success, now, &tx, 0).await);
             assert!(rx.try_recv().is_err());
         }
-        assert!(expire_stale(&mut last, success, start + STALE_AFTER, &tx).await);
+        assert!(expire_stale(&mut last, success, start + STALE_AFTER, &tx, 0).await);
         assert!(rx.try_recv().is_err());
         let expired = start + STALE_AFTER + Duration::from_nanos(1);
-        assert!(expire_stale(&mut last, success, expired, &tx).await);
-        assert_eq!(rx.try_recv().unwrap(), PlaybackEvent::Spotify(None));
+        assert!(expire_stale(&mut last, success, expired, &tx, 0).await);
+        assert_eq!(rx.try_recv().unwrap(), PlaybackEvent::Spotify { generation: 0, snapshot: None });
         assert_eq!(success, Some(start));
-        assert!(expire_stale(&mut last, success, expired + STALE_AFTER, &tx).await);
+        assert!(expire_stale(&mut last, success, expired + STALE_AFTER, &tx, 0).await);
         assert!(rx.try_recv().is_err());
     }
 
@@ -395,10 +408,10 @@ mod tests {
         let success = Some(Instant::now() - STALE_AFTER - Duration::from_secs(1));
         {
             let wait = wait_for_next_poll(delay, true, &mut used_rx, &wake);
-            let wait = with_expiry(wait, &mut last, success, &tx);
+            let wait = with_expiry(wait, &mut last, success, &tx, 0);
             tokio::pin!(wait);
             assert!(futures_util::poll!(&mut wait).is_pending());
-            assert_eq!(rx.try_recv().unwrap(), PlaybackEvent::Spotify(None));
+            assert_eq!(rx.try_recv().unwrap(), PlaybackEvent::Spotify { generation: 0, snapshot: None });
             // The pipeline stops using Spotify when its sample expires.
             used_tx.send(false).unwrap();
             wake.notify_one();
@@ -438,20 +451,20 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(8);
         let mut last = None;
         let first = parse_currently_playing(200, TRACK, 5000);
-        assert!(publish_poll(&mut last, first.clone(), &tx).await);
+        assert!(publish_poll(&mut last, first.clone(), &tx, 0).await);
         let mut next = first.unwrap();
         next.sampled_at += 2000;
         next.position_ms += 2000;
-        assert!(publish_poll(&mut last, Some(next.clone()), &tx).await);
-        assert!(matches!(rx.try_recv().unwrap(), PlaybackEvent::Spotify(Some(_))));
+        assert!(publish_poll(&mut last, Some(next.clone()), &tx, 0).await);
+        assert!(matches!(rx.try_recv().unwrap(), PlaybackEvent::Spotify { snapshot: Some(_), .. }));
         assert!(rx.try_recv().is_err());
         next.sampled_at += 2000;
         next.position_ms += 20000;
-        assert!(publish_poll(&mut last, Some(next), &tx).await);
-        assert!(matches!(rx.try_recv().unwrap(), PlaybackEvent::Spotify(Some(_))));
-        assert!(publish_poll(&mut last, None, &tx).await);
-        assert_eq!(rx.try_recv().unwrap(), PlaybackEvent::Spotify(None));
-        assert!(publish_poll(&mut last, None, &tx).await);
+        assert!(publish_poll(&mut last, Some(next), &tx, 0).await);
+        assert!(matches!(rx.try_recv().unwrap(), PlaybackEvent::Spotify { snapshot: Some(_), .. }));
+        assert!(publish_poll(&mut last, None, &tx, 0).await);
+        assert_eq!(rx.try_recv().unwrap(), PlaybackEvent::Spotify { generation: 0, snapshot: None });
+        assert!(publish_poll(&mut last, None, &tx, 0).await);
         assert!(rx.try_recv().is_err());
     }
     #[test]
@@ -469,17 +482,17 @@ mod tests {
         let now = Instant::now();
         let mut success = None;
         let first = parse_currently_playing(200, TRACK, 5000);
-        assert!(publish_success(&mut last, &mut success, first.clone(), now, &tx).await);
+        assert!(publish_success(&mut last, &mut success, first.clone(), now, &tx, 0).await);
         rx.try_recv().unwrap();
         let expired = now + STALE_AFTER + Duration::from_millis(1);
-        assert!(expire_stale(&mut last, success, expired, &tx).await);
-        assert_eq!(rx.try_recv().unwrap(), PlaybackEvent::Spotify(None));
+        assert!(expire_stale(&mut last, success, expired, &tx, 0).await);
+        assert_eq!(rx.try_recv().unwrap(), PlaybackEvent::Spotify { generation: 0, snapshot: None });
         assert_eq!(last, Some(None));
-        assert!(expire_stale(&mut last, success, expired + STALE_AFTER, &tx).await);
+        assert!(expire_stale(&mut last, success, expired + STALE_AFTER, &tx, 0).await);
         assert!(rx.try_recv().is_err());
         // Even an identical sample must be sent after the baseline was cleared.
-        assert!(publish_success(&mut last, &mut success, first, expired, &tx).await);
-        assert!(matches!(rx.try_recv().unwrap(), PlaybackEvent::Spotify(Some(_))));
+        assert!(publish_success(&mut last, &mut success, first, expired, &tx, 0).await);
+        assert!(matches!(rx.try_recv().unwrap(), PlaybackEvent::Spotify { snapshot: Some(_), .. }));
     }
 
     #[tokio::test]
@@ -491,17 +504,17 @@ mod tests {
         let mut snap = parse_currently_playing(200, TRACK, 5000).unwrap();
         for n in 0..4 {
             let now = start + Duration::from_secs(n * 40);
-            assert!(publish_success(&mut last, &mut success, Some(snap.clone()), now, &tx).await);
+            assert!(publish_success(&mut last, &mut success, Some(snap.clone()), now, &tx, 0).await);
             if n == 0 { rx.try_recv().unwrap(); }
-            assert!(expire_stale(&mut last, success, now + Duration::from_secs(40), &tx).await);
+            assert!(expire_stale(&mut last, success, now + Duration::from_secs(40), &tx, 0).await);
             assert!(rx.try_recv().is_err());
             snap.position_ms += 40_000;
             snap.sampled_at += 40_000;
         }
         snap.is_playing = false;
-        assert!(publish_success(&mut last, &mut success, Some(snap), start, &tx).await);
+        assert!(publish_success(&mut last, &mut success, Some(snap), start, &tx, 0).await);
         rx.try_recv().unwrap();
-        assert!(expire_stale(&mut last, success, start + STALE_AFTER * 10, &tx).await);
+        assert!(expire_stale(&mut last, success, start + STALE_AFTER * 10, &tx, 0).await);
         assert!(rx.try_recv().is_err());
     }
 
@@ -511,17 +524,17 @@ mod tests {
         let mut last = Some(parse_currently_playing(200, TRACK, 5000));
         let success = Some(Instant::now() - STALE_AFTER - Duration::from_secs(1));
         let wait = async {
-            assert_eq!(rx.recv().await.unwrap(), PlaybackEvent::Spotify(None));
+            assert_eq!(rx.recv().await.unwrap(), PlaybackEvent::Spotify { generation: 0, snapshot: None });
             tokio::task::yield_now().await;
             assert!(rx.try_recv().is_err());
             42
         };
         let result = tokio::time::timeout(
-            Duration::from_secs(1), with_expiry(wait, &mut last, success, &tx),
+            Duration::from_secs(1), with_expiry(wait, &mut last, success, &tx, 0),
         ).await.unwrap();
         assert_eq!(result, Some(42));
         assert_eq!(last, Some(None));
         // A completed request wins over expiry; no detached timer can clear its new sample.
-        assert_eq!(with_expiry(async { 7 }, &mut last, success, &tx).await, Some(7));
+        assert_eq!(with_expiry(async { 7 }, &mut last, success, &tx, 0).await, Some(7));
     }
 }
