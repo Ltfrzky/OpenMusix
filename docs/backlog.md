@@ -563,7 +563,7 @@ Planned 2026-11-30 from a review of similar projects (obs-spotify-lyrics, LyricD
   - Cargo tests on event building: offsets are applied to `line` and `lyrics` timings; a hidden-lyrics song sends `lyrics {kind:"hidden"}` and no `line` events; idle sends `idle`.
   - The doc file matches the serialized types (a test that serializes one of each event and compares it with the documented examples).
 
-### F-10 · Sprint 8 · Word-level karaoke highlighting
+### F-10 · Done · Sprint 8 · Word-level karaoke highlighting
 - **Type:** Feature · **Priority:** P2 · **Effort:** L · **Risk:** not risky (rendering plus parsing; line-level behaviour stays the default)
 - **Seen in:** lyrsync (Enhanced LRC word timers), OSD Lyrics (karaoke-style fill).
 - **Rationale:** The overlay highlights whole lines. Karaoke streams want the sung word, or a left-to-right fill, to move with the vocal. Today `parse_lrc` (`src-tauri/src/lrc.rs`) removes Enhanced LRC word stamps (`WORD_STAMPS`, added in I-5), so word timing in local files is thrown away. **Data limit:** LRCLIB serves line-level LRC only, so word timing will come from local `.lrc` files (and any future source that offers it). For other songs this has to fall back cleanly, or use an optional estimated fill that spreads each line evenly over its duration.

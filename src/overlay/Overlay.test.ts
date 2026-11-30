@@ -199,3 +199,72 @@ test("pause correction immediately highlights the reported line without animatio
   await vi.advanceTimersByTimeAsync(1000);
   expect(container.querySelector(".om-line.current")?.textContent?.trim()).toBe("First");
 });
+
+const wordLyrics: LyricsStatus = { status: "ready", result: { kind: "synced", value: [
+  { timeMs: 12000, text: "Hello", words: [{ timeMs: 12000, text: "Hel" }, { timeMs: 12400, text: "lo" }] },
+  { timeMs: 14000, text: "Next" },
+] } };
+function progress(container: HTMLElement) {
+  return [...container.querySelectorAll<HTMLElement>(".current .om-word")].map((el) => Number(el.style.getPropertyValue("--word-progress")));
+}
+
+test.each(["focus", "widget"] as const)("%s word fill follows clock, offsets, pause and seek", async (mode) => {
+  vi.useFakeTimers();
+  animationFrames();
+  const snapshot = snap(wordLyrics, { mode, styles: {
+    focus: { ...PRESETS.spotlight, karaoke: "words" }, widget: { ...PRESETS.glass, karaoke: "words" },
+  } });
+  snapshot.nowPlaying!.positionMs = 12000;
+  const { container, rerender } = render(Overlay, { snapshot });
+  expect(progress(container)).toEqual([0, 0]);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(progress(container)[0]).toBeCloseTo(0.5, 1);
+  expect(progress(container)[1]).toBe(0);
+  const paused = { ...snapshot, nowPlaying: { ...snapshot.nowPlaying!, positionMs: 12200, sampledAt: Date.now(), isPlaying: false } };
+  await rerender({ snapshot: paused });
+  expect(progress(container)).toEqual([0.5, 0]);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(progress(container)).toEqual([0.5, 0]);
+  await rerender({ snapshot: { ...paused, globalOffsetMs: 100, trackOffsetMs: 100 } });
+  expect(progress(container)).toEqual([1, 0]);
+  await rerender({ snapshot: { ...paused, nowPlaying: { ...paused.nowPlaying, positionMs: 12100 } } });
+  expect(progress(container)).toEqual([0.25, 0]);
+});
+
+test.each(["focus", "widget"] as const)("%s estimated fill and words-only fallback", async (mode) => {
+  vi.useFakeTimers();
+  const lyrics: LyricsStatus = { status: "ready", result: { kind: "synced", value: [
+    { timeMs: 12000, text: "One two" }, { timeMs: 14000, text: "Next" },
+  ] } };
+  const snapshot = snap(lyrics, { mode, styles: {
+    focus: { ...PRESETS.spotlight, karaoke: "estimated" }, widget: { ...PRESETS.glass, karaoke: "estimated" },
+  } });
+  snapshot.nowPlaying = { ...snapshot.nowPlaying!, positionMs: 12500, isPlaying: false };
+  const { container, rerender } = render(Overlay, { snapshot });
+  expect(progress(container)).toEqual([0.5, 0]);
+  expect(container.querySelector(".current")?.textContent?.trim()).toBe("One two");
+  expect(container.querySelectorAll(".om-word")).toHaveLength(2);
+  await rerender({ snapshot: { ...snapshot, styles: {
+    focus: { ...PRESETS.spotlight, karaoke: "words" }, widget: { ...PRESETS.glass, karaoke: "words" },
+  } } });
+  expect(container.querySelector(".om-word")).toBeNull();
+});
+
+test.each(["focus", "widget"] as const)("%s off preserves original text and romanization; below spans only original", async (mode) => {
+  const snapshot = snap(wordLyrics, { mode, ...on("below"), roman: ["Roman first", "Roman next"] });
+  snapshot.nowPlaying = { ...snapshot.nowPlaying!, positionMs: 12200, isPlaying: false };
+  const { container, rerender } = render(Overlay, { snapshot });
+  expect(container.querySelector(".om-word")).toBeNull();
+  expect(container.querySelector(".current")?.textContent?.trim()).toBe("HelloRoman first");
+  await rerender({ snapshot: { ...snapshot, styles: {
+    focus: { ...PRESETS.spotlight, karaoke: "words" }, widget: { ...PRESETS.glass, karaoke: "words" },
+  } } });
+  expect(progress(container)).toEqual([0.5, 0]);
+  expect([...container.querySelectorAll(".om-roman")].map((el) => el.textContent)).toEqual(["Roman first", "Roman next"]);
+  expect(container.querySelector(".om-roman .om-word")).toBeNull();
+  await rerender({ snapshot: { ...snapshot, romanize: { enabled: true, display: "replace" }, styles: {
+    focus: { ...PRESETS.spotlight, karaoke: "words" }, widget: { ...PRESETS.glass, karaoke: "words" },
+  } } });
+  expect(container.querySelector(".om-word")).toBeNull();
+  expect(container.querySelector(".current")?.textContent?.trim()).toBe("Roman first");
+});

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { Align, Background, Mode, Style, TextEffect } from "../lib/types";
+  import type { Align, Background, Karaoke, Mode, Style, TextEffect } from "../lib/types";
   import { BUNDLED_FONTS, PRESETS } from "../lib/presets";
   import { api } from "./api";
 
@@ -113,6 +113,16 @@
         {/each}
       </div>
     </div>
+
+    <label class="field wide">
+      <span>Karaoke</span>
+      <select aria-label="Karaoke" value={style.karaoke} onchange={(e) => set("karaoke", e.currentTarget.value as Karaoke)}>
+        <option value="off">Off</option>
+        <option value="words">Word timestamps</option>
+        <option value="estimated">Estimated when untimed</option>
+      </select>
+      <span class="hint">Word timestamps come from Enhanced LRC files. Estimated fill spreads untimed words evenly.</span>
+    </label>
 
     <label class="switch wide">
       <span>Show album art</span>

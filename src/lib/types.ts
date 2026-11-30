@@ -3,6 +3,7 @@ export type Mode = "focus" | "widget";
 export type Source = "system" | "spotify";
 export type TextEffect = "none" | "outline" | "shadow";
 export type Align = "left" | "center" | "right";
+export type Karaoke = "off" | "words" | "estimated";
 export type Background = "transparent" | "panel";
 export type RomanLang = "zh" | "ja" | "ko";
 export type RomanDisplay = "below" | "replace";
@@ -28,7 +29,13 @@ export interface NowPlaying {
   source: Source;
 }
 
+export interface LyricWord {
+  timeMs: number;
+  text: string;
+}
+
 export interface LyricLine {
+  words?: LyricWord[];
   timeMs: number;
   text: string;
 }
@@ -53,6 +60,7 @@ export interface Style {
   lineCount: number;
   showArt: boolean;
   background: Background;
+  karaoke: Karaoke;
 }
 
 export interface Styles {

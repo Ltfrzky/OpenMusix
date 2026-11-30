@@ -61,3 +61,20 @@ test.each([
     ...style, preset: "custom", dimColor: `rgba(18,52,86,${alpha})`,
   });
 });
+
+
+test.each(["focus", "widget"] as const)("karaoke edits only the selected %s style", async (mode) => {
+  const onChange = vi.fn();
+  const style = mode === "focus" ? PRESETS.spotlight : PRESETS.glass;
+  const { getByLabelText, rerender } = render(StyleEditor, {
+    mode, liveMode: "focus", style, onModeChange: () => {}, onChange,
+  });
+  const control = getByLabelText("Karaoke") as HTMLSelectElement;
+  expect(control.value).toBe("off");
+  for (const karaoke of ["words", "estimated", "off"] as const) {
+    await fireEvent.change(control, { target: { value: karaoke } });
+    expect(onChange).toHaveBeenLastCalledWith({ ...style, preset: "custom", karaoke });
+    await rerender({ mode, liveMode: "focus", style: { ...style, karaoke }, onModeChange: () => {}, onChange });
+    expect(control.value).toBe(karaoke);
+  }
+});
