@@ -46,6 +46,26 @@ fn artist_key(artist: &str) -> String {
     match_key(&clean_artist(artist))
 }
 
+/// Compare individual artists, allowing containment only at whole-word boundaries.
+fn artists_overlap(qa: &str, ra: &str) -> bool {
+    fn names(key: &str) -> impl Iterator<Item = &str> {
+        key.split([',', '&', ';'])
+            .flat_map(|s| s.split(" x "))
+            .flat_map(|s| s.split(" feat. "))
+            .flat_map(|s| s.split(" and "))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+    fn contains_word(haystack: &str, needle: &str) -> bool {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        haystack.match_indices(needle).any(|(start, _)| {
+            !haystack[..start].chars().next_back().is_some_and(is_word)
+                && !haystack[start + needle.len()..].chars().next().is_some_and(is_word)
+        })
+    }
+    names(qa).any(|q| names(ra).any(|r| q == r || contains_word(q, r) || contains_word(r, q)))
+}
+
 /// True when `r` may be shown for `q`. See the plan's Task 4 guard rules.
 pub fn passes_guard(q: &Track, r: &LrclibRecord, _from_search: bool) -> bool {
     let qt = title_key(&q.title, &q.artist);
@@ -57,7 +77,7 @@ pub fn passes_guard(q: &Track, r: &LrclibRecord, _from_search: bool) -> bool {
             if (r.duration * 1000.0 - d as f64).abs() > DURATION_TOLERANCE_MS {
                 return false;
             }
-            qt == rt && !qa.is_empty() && !ra.is_empty() && (qa.contains(&ra) || ra.contains(&qa))
+            qt == rt && artists_overlap(&qa, &ra)
         }
         None => qt == rt && qa == ra,
     }
@@ -138,6 +158,53 @@ pub(crate) mod tests {
         assert!(passes_guard(&trk("Song", "Artist", Some(200_000)), &rec("Song", "Artist, Guest", 200.0), true));
         assert!(!passes_guard(&trk("Song", "Artist", Some(200_000)), &rec("Song", "Someone Else", 200.0), true));
     }
+    #[test]
+    fn rejects_artist_substrings_inside_words() {
+        for (query, record) in [("Sia", "Asia"), ("Ra", "Sara"), ("Eve", "Steve Lacy"),
+            ("米津", "米津玄師"), ("Artist", "Artist_name")] {
+            for (query, record) in [(query, record), (record, query)] {
+                for from_search in [false, true] {
+                    assert!(!passes_guard(&trk("Heaven", query, Some(200_000)),
+                        &rec("Heaven", record, 200.0), from_search), "{query} / {record}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn accepts_artist_names_and_whole_words() {
+        for (query, record) in [("Artist", "Artist, Guest"), ("Simon & Garfunkel", "Simon"),
+            ("The Beatles", "Beatles"), ("米津玄師", "米津玄師, Foo"),
+            ("Artist; Guest", "Guest"), ("Artist x Guest", "Guest"),
+            ("Artist feat. Guest", "Guest"), ("Artist and Guest", "Guest"),
+            ("  ARTIST  , Guest", "Artist"), ("Artist (Live)", "Artist")] {
+            for (query, record) in [(query, record), (record, query)] {
+                for from_search in [false, true] {
+                    assert!(passes_guard(&trk("Song", query, Some(200_000)),
+                        &rec("Song", record, 200.0), from_search), "{query} / {record}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_empty_artist_names_with_known_duration() {
+        for (query, record) in [("", "Artist"), ("Artist", ""), ("", ""),
+            ("  ", "Artist"), (", & ;", ", & ;")] {
+            assert!(!passes_guard(&trk("Song", query, Some(200_000)),
+                &rec("Song", record, 200.0), false));
+        }
+    }
+
+    #[test]
+    fn unknown_duration_rejects_overlapping_artist_names() {
+        for (query, record) in [("Artist", "Artist, Guest"), ("The Beatles", "Beatles")] {
+            for (query, record) in [(query, record), (record, query)] {
+                assert!(!passes_guard(&trk("Song", query, None), &rec("Song", record, 200.0), false));
+            }
+        }
+    }
+
     #[test] fn to_result_prefers_synced_then_plain() {
         assert!(matches!(to_result(&rec("S", "A", 1.0)), LyricsResult::Synced(_)));
         let mut r = rec("S", "A", 1.0); r.synced_lyrics = Some("  ".into());

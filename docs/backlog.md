@@ -475,7 +475,7 @@ Audit of `feat/improvement-loop-2` @ `ce6ccee` (2026-11-30), after Sprints 1–6
   - Vitest: firing the `spotify-status` callback while waiting clears the waiting state and the timer (no message after the 10 minutes elapse).
   - Existing `SpotifySetup` tests pass.
 
-### B-20 · A short artist name matches any longer artist that contains it
+### B-20 · Done · Sprint 7 · A short artist name matches any longer artist that contains it
 - **Type:** Bug · **Priority:** P2 · **Effort:** S · **Risk:** not risky in the listed sense, but it changes which lyrics are accepted, so the guard tests below are the review focus
 - **Files:** `src-tauri/src/lyrics/matching.rs` (plus its test module)
 - **Rationale:** With a known duration the guard accepts a record when the title matches and `qa.contains(&ra) || ra.contains(&qa)` (`src-tauri/src/lyrics/matching.rs:60`). That is a plain substring test on the lower-cased artist strings, so playing "Heaven" by Sia accepts an "Asia" record of the same title within 3 s (`"asia".contains("sia")`), "Ra" matches "Sara", "Eve" matches "Steve Lacy", and so on. The intent (tests at `:121-123`) is a multi-artist record that includes the query artist, such as "Artist, Guest". Only different-name cases are tested today, never a name that is a substring of another.
