@@ -280,6 +280,84 @@ Audit of `feat/improvement-loop` @ `50bd5da` (2026-11-30), after Sprints 1–3. 
   - Vitest: the card lists songs from `trackOffsetsMs` and `hiddenTracks`, renders nothing for empty settings, calls `forget_track` with the row's key, and shows an inline error when the call rejects (the I-6 pattern). "Forget all" calls it once per key, and only after confirming.
   - No change to the settings file format or the migration code.
 
+## Sprint 5
+
+Audit of `feat/improvement-loop` @ `5f6e775` (2026-11-30), after Sprints 1–4. Every item is covered by `cargo test` or Vitest and needs no real player or OBS. Independent items come first, and each item lists the files it touches. I-12 and B-13 both edit `app.rs` (different functions), and B-13 and F-6 both edit `commands.rs`, so run those pairs one after the other. **RISKY** items need the extra review pass. B-8 stays open (it needs a real player).
+
+| ID | Title | Type | Pri | Effort | Risk | Files |
+|----|-------|------|-----|--------|------|-------|
+| B-12 | An empty or unreadable local `.lrc` hides the downloaded lyrics | Bug | P1 | S | | `lyrics/local.rs` |
+| I-11 | One malformed LRCLIB record fails the whole lookup | Improvement | P2 | S | | `lyrics/matching.rs`, `lyrics/lrclib.rs` |
+| I-10 | Salvage settings per array element and per style field | Improvement | P1 | M | RISKY | `settings.rs` |
+| I-12 | Keep retrying lyrics after "Lyrics offline" instead of giving up | Improvement | P2 | S | RISKY | `app.rs` |
+| B-13 | A busy port typed in Settings takes the working overlay offline | Bug | P1 | M | RISKY | `commands.rs`, `app.rs` |
+| F-6 | Save the current synced lyrics as an editable local `.lrc` | Feature | P2 | M | | `lyrics/export.rs` (new), `lyrics/mod.rs`, `commands.rs`, `lib.rs`, `panel/api.ts`, `panel/NowPlayingCard.svelte` |
+
+### B-12 · An empty or unreadable local `.lrc` hides the downloaded lyrics
+- **Type:** Bug · **Priority:** P1 · **Effort:** S · **Risk:** not risky (only changes which local file is used; the no-match path is the existing LRCLIB flow)
+- **Files:** `src-tauri/src/lyrics/local.rs` (tests; one wiremock test in `lyrics/mod.rs`)
+- **Rationale:** `find_local` (`src-tauri/src/lyrics/local.rs:48-55`) returns the first name match without checking its content. A blank file (a new text document renamed to `Artist - Song.lrc`, or a file holding only `[ti:]`/`[ar:]` tags) has no timed lines, so line 52 returns `PlainOnly("")`. Local files win (`lyrics/mod.rs:48`), so the overlay shows "No synced lyrics" and the working LRCLIB lyrics are never fetched. Separately, `std::fs::read(&p).ok()?` at `local.rs:48` returns `None` from the whole function when one matching file can't be read (locked by an editor, permission error), so a second matching file is never tried.
+- **Proposed change:** In the loop, `continue` instead of returning when the file can't be read, or when its text is blank after trimming (no timed lines and no plain text). Keep returning `PlainOnly` for a non-blank file without timestamps, as today. If no candidate qualifies the function returns `None`, which falls through to the cache and LRCLIB.
+- **Acceptance criteria:**
+  - Cargo tests in `local.rs`: an empty file and a whitespace-only file named for the song give `None`; a file with only `[ar:X]` tags gives `None`; a plain-text file still gives `PlainOnly` with its text.
+  - Cargo test: two matching files where the first sorted name is empty and the second has lines returns the second's `Synced` lines.
+  - Cargo test: an unreadable match is skipped and the next match is used (create a directory named `A - S.lrc` so `read` fails on every OS, next to a valid `AC DC - S.lrc` style second match).
+  - Cargo test in `lyrics/mod.rs`: with an empty local file and a wiremock LRCLIB that returns synced lyrics, `resolve` returns those lyrics.
+
+### I-11 · One malformed LRCLIB record fails the whole lookup
+- **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (the guard is unchanged; a skipped record can only remove candidates)
+- **Files:** `src-tauri/src/lyrics/matching.rs`, `src-tauri/src/lyrics/lrclib.rs`
+- **Rationale:** `fetch` (`src-tauri/src/lyrics/lrclib.rs:69-79`) deserializes the response straight into `Vec<LrclibRecord>`. The record type (`lyrics/matching.rs:10-21`) requires `id`, `track_name` and `artist_name`, and gives `duration` only `#[serde(default)]`, which covers a missing key but not an explicit `null`. One odd record in a `/api/search` array (`"duration": null`, `"artistName": null`) makes the whole body fail to parse, which becomes `LyricsError::Network` (`lrclib.rs:78`). That is retried three times (`app.rs:86`), ends as "Lyrics offline", and is never cached, so the song keeps failing even when the other results are fine. *The code path is certain; how often LRCLIB sends such a record is unknown, so verify with the mock, not the live service.*
+- **Proposed change:** Parse the body as `serde_json::Value` (an array for search, a single object for `/api/get`) and convert each element with a tolerant `LrclibRecord::from_value(&Value) -> Option<LrclibRecord>`: a missing or `null` `duration` becomes `0.0`; a `null` `trackName` or `artistName` skips the record. Skipped elements are logged with `tracing::debug!`. A body that isn't JSON, or isn't an array for search, is still a `Network` error.
+- **Acceptance criteria:**
+  - Cargo tests in `matching.rs`: `from_value` accepts `"duration": null` (gives `0.0`), rejects `"trackName": null`, and parses a normal record exactly as before.
+  - Wiremock tests in `lrclib.rs`: a `/api/search` array with one `duration: null` record and one valid matching record returns the valid record's lyrics. An array whose only record is malformed returns `NotFound`, not `Err`. A body of `not json` still returns `Err(Network)`; a 503 is unchanged.
+  - Existing `lrclib` and `matching` tests pass.
+
+### I-10 · Salvage settings per array element and per style field — **RISKY** (settings data)
+- **Type:** Improvement · **Priority:** P1 · **Effort:** M · **Risk:** RISKY: touches settings loading and persisted data
+- **Files:** `src-tauri/src/settings.rs`
+- **Rationale:** I-7's `salvage_settings` (`src-tauri/src/settings.rs:234-256`) recurses only into JSON objects (`:242`). Arrays are treated as one value, so a single bad entry in `hiddenTracks` (a number or `null` from a hand edit or a future format) makes the array fail, and line 249 drops the entire hidden list. Every song the user hid because of wrong lyrics would show its lyrics again on the next start. A second gap sits next to it: `Styles::deserialize` (`:144-149`) calls `merge_onto`, whose `serde_json::from_value(v).unwrap_or(base)` (`:136`) throws away the *whole* style when one field is bad, e.g. `"effect": "glow"` or `"fontSizePx": "big"` resets the user's focus font, colours, size and line count to defaults. That path never errors, so I-7's salvage never sees it.
+- **Proposed change:** (1) In `salvage_settings`, when a value is an array and the whole array is rejected, retry it element by element: keep each element that still deserializes, drop the others, and log the path and the number dropped (never the contents). (2) Make `merge_onto` apply the patch key by key onto the default, with the same try-and-keep approach as `field`, so only the bad key falls back. No change to the file format, `track_keys_migrated`, or the `.bak` and rewrite-once behaviour from I-7. The migration still runs after the salvage, as it does now.
+- **Acceptance criteria:**
+  - Cargo tests: `hiddenTracks: ["a|b", 5, null, "c|d"]` loads as `["a|b", "c|d"]` with `trackOffsetsMs` and `port` intact. A file with only valid arrays loads unchanged. `trackOffsetsMs` with one bad value keeps the others (already true; keep as a regression test).
+  - Cargo tests: `styles.focus` with `"effect":"glow"` keeps its other fields (`fontFamily`, `fontSizePx`, `lineCount`) and uses the default only for `effect`; `styles.widget` is untouched; a valid style round-trips exactly; a non-object `styles.focus` gives the default focus style.
+  - Cargo test: after a salvaged load the file is rewritten once, `.bak` holds the original bytes, and a second load needs no recovery (the I-7 pattern).
+  - Cargo test: legacy migration still runs on salvaged hidden keys (`artist|song(tv size)` mixed with a bad element). Existing `settings` tests pass.
+
+### I-12 · Keep retrying lyrics after "Lyrics offline" instead of giving up — **RISKY** (races / async task lifetime)
+- **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** RISKY: a longer-lived background task guarded by the lookup generation
+- **Files:** `src-tauri/src/app.rs`
+- **Rationale:** `resolve_until` stops after the three delays in `RETRY_DELAYS` (5 + 15 + 45 s, `src-tauri/src/app.rs:86`) and returns `LyricsStatus::Error` (`lyrics/mod.rs:78`). The pipeline has already recorded the song as resolved (`app.rs:162`), and `needs_resolve` (`:90-102`) only fires on a new key or a duration change. So a song that starts while Wi-Fi is still coming up (the case the comment on `RETRY_DELAYS` describes), or while LRCLIB is down for a few minutes, stays on "Lyrics offline" until the user presses Reload or the song changes, even though the network came back a minute later.
+- **Proposed change:** After the retry schedule is exhausted and `Error` is published, the lookup task keeps checking: wait `ERROR_RECHECK` (60 s), stop if the generation changed (`is_current()`), otherwise try one `resolve`; on success publish it exactly like a normal result (generation-guarded, then `refresh_roman`). Stop after a fixed number of rechecks (for example 20) so a long outage doesn't poll forever. The interval and cap are parameters of `run_pipeline_with_delays` so tests can use milliseconds. The existing generation counter is the only guard; add no new shared state.
+- **Acceptance criteria:**
+  - Cargo test with wiremock and a short recheck interval: LRCLIB returns 503 for the first calls, then lyrics. The hub shows `Error`, then `Ready`, with no new playback event.
+  - Cargo test: a track change while waiting for a recheck means the old task never publishes (the new track's status is untouched), and the request count on the mock stops growing for the old track.
+  - Cargo test: the cap is respected (the mock sees at most the initial attempts plus the capped rechecks) and `Error` stays published afterwards.
+  - Existing pipeline tests (callers of `run_pipeline_with_delays(..., &[])`) pass, with the new parameters defaulted or set to zero rechecks.
+
+### B-13 · A busy port typed in Settings takes the working overlay offline — **RISKY** (HTTP server lifecycle, settings)
+- **Type:** Bug · **Priority:** P1 · **Effort:** M · **Risk:** RISKY: stops and rebinds the overlay server and rewrites a persisted setting
+- **Files:** `src-tauri/src/commands.rs`, `src-tauri/src/app.rs` (`restart_server` only)
+- **Rationale:** In `update_settings` a port change calls `ctx.restart_server` (`src-tauri/src/commands.rs:184-189`). `AppCtx::restart_server` (`app.rs:71-81`) first drops the old listener, then binds the new port. If the new port is taken (`PortInUse`) or reserved, the server is left stopped, the new port stays saved, and the command returns an error through `apply_port_restart` (`commands.rs:112-125`). The overlay that was working on the old port is now dead, and an OBS browser source mid-stream goes dark because of a typo. The other side effects already roll back on failure (`apply_toggle` for autostart and the floating window, `apply_hotkey` for hotkeys, `commands.rs:74-105`); the port is the only one that doesn't. Smaller, same file: `apply_nudge` (`commands.rs:19`) adds `delta` with plain `+`, so an IPC call with `deltaMs: i32::MAX` on a song that already has an offset overflows (a panic in debug builds, a wrap to the wrong sign in release).
+- **Proposed change:** Split a test-friendly `rebind(&self) -> ServerStatus` out of `restart_server` (the event emit stays in `restart_server`). In `update_settings`, if the status after a port change isn't `Running`, restore `port` to the old value in settings, rebind on the old port, emit the resulting status, and return an error such as `Port 8080 is already in use. Staying on 7878.` The panel already reloads settings after a failed save, so the field snaps back. Skip the floating-window refresh on this path (nothing changed for it). Also use `saturating_add` in `apply_nudge`.
+- **Acceptance criteria:**
+  - Cargo test with a real `TcpListener` holding port B: starting on free port A, changing to B returns an error, `settings.port == A`, the server status is `Running { port: A }`, and an HTTP request to A still gets `/nowplaying.txt`. Changing to a free port C still works and persists C.
+  - Cargo test: after a failed change, `get_server_status` shows `Running` on the old port, never `PortInUse`.
+  - Existing `apply_port_restart` tests pass; the floating window is only reconnected on success.
+  - Cargo test: `apply_nudge(&mut map, "k", i32::MAX)` and `i32::MIN` clamp to ±2000 with no panic.
+
+### F-6 · Save the current synced lyrics as an editable local `.lrc`
+- **Type:** Feature · **Priority:** P2 · **Effort:** M · **Risk:** not risky (writes one new file in the lyrics folder and never overwrites)
+- **Files:** `src-tauri/src/lyrics/export.rs` (new), `src-tauri/src/lyrics/mod.rs` (module line and one method), `src-tauri/src/commands.rs`, `src-tauri/src/lib.rs` (register the command), `src/panel/api.ts`, `src/panel/NowPlayingCard.svelte` and its test
+- **Rationale:** The only fix for lyrics that are slightly wrong (a missing line, a typo) is to write a `.lrc` from scratch (README, "Your own lyrics"), because the app has no way to turn the lyrics it already downloaded into a file. "Hide lyrics" (F-2) and per-song timing (F-3) only cover the case where the whole result is wrong. A Save button gives users a correct starting file, and local files already win (`lyrics/mod.rs:48`).
+- **Proposed change:** A new `lyrics/export.rs` with pure helpers: `format_lrc(&[LyricLine]) -> String` (`[mm:ss.xx]text`, one per line) and `lrc_file_name(&Track) -> String` (`<clean artist> - <clean title>.lrc`, with the illegal characters `\ / : * ? " < > |` replaced by `_`, trailing dots and spaces trimmed, length capped). `LyricsService::export_local(&Track, &[LyricLine]) -> io::Result<PathBuf>` creates the folder and writes with `create_new`, so an existing file is an error and is never overwritten. A command `save_lyrics_as_local` uses the hub's current track and synced lyrics (an error for plain, instrumental, loading, or nothing playing). The Now Playing card shows a "Save as .lrc" button next to Reload, only for synced lyrics, with an inline success note or error (the I-6 pattern). The existing "Open lyrics folder" action in Settings stays as is. Add one README sentence under "Your own lyrics".
+- **Acceptance criteria:**
+  - Cargo tests: `format_lrc` output parses back through `parse_lrc` to identical lines (including 0 ms, a line over 10 minutes, and empty text). `lrc_file_name` strips illegal characters for `AC/DC` and `Who Are You?` and trims a trailing `.`.
+  - Cargo test (the round trip that matters): after `export_local`, `find_local` for the same track returns the same `Synced` lines, including for `AC/DC`.
+  - Cargo tests: a second export for the same track fails and leaves the first file byte-identical; exporting plain or instrumental lyrics is rejected.
+  - Vitest: the button is hidden unless lyrics are synced, calls the command once, shows the success note, and shows an inline error when the call rejects.
+
 ---
 
 ### Notes for the engineer
