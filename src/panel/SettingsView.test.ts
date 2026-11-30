@@ -16,6 +16,19 @@ const settings = {
   romanize: { enabled: false, display: "below" },
 } as Settings;
 
+test("settings updates preserve the unsaved port", async () => {
+  const view = render(SettingsView, { settings, onSave: async () => null });
+  const input = view.getByLabelText("Local port") as HTMLInputElement;
+  await fireEvent.input(input, { target: { value: "9000" } });
+  await view.rerender({ settings: { ...settings, hideWhenIdle: true } });
+  expect(input.value).toBe("9000");
+  await view.rerender({ settings: { ...settings, port: 8000 } });
+  expect(input.value).toBe("9000");
+  await fireEvent.click(view.getByText("Apply"));
+  await view.rerender({ settings: { ...settings, port: 9001 } });
+  expect(input.value).toBe("9001");
+});
+
 test.each([80, 1024, 65535])("Apply accepts port %i", async (port) => {
   const onSave = vi.fn(async () => null);
   const { getByLabelText, getByText } = render(SettingsView, { settings, onSave });

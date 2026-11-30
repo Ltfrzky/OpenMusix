@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import type { Settings } from "../lib/types";
   import { api, onSpotifyStatus, type SpotifyStatus } from "./api";
 
@@ -14,6 +14,7 @@
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   let connectAttempt = 0;
   let destroyed = false;
+  let clientIdDirty = false;
 
   function clearWaiting() {
     connectAttempt++;
@@ -24,22 +25,33 @@
 
   const redirect = $derived(`http://127.0.0.1:${settings.port}/spotify/callback`);
 
+  const savedClientId = $derived(settings.spotifyClientId ?? "");
   $effect(() => {
-    clientId = settings.spotifyClientId ?? "";
+    const saved = savedClientId;
+    untrack(() => { if (!clientIdDirty) clientId = saved; });
   });
 
-  const refresh = async () => (status = await api.spotifyStatus());
+  async function refresh() {
+    try {
+      const value = await api.spotifyStatus();
+      if (!destroyed) status = value;
+    } catch (e) {
+      if (!destroyed) error = String(e);
+    }
+  }
   onMount(() => {
     const off = onSpotifyStatus(() => {
       clearWaiting();
       refresh();
     });
-    off.then(refresh);
+    off.then(() => { if (!destroyed) return refresh(); }).catch((e) => {
+      if (!destroyed) error = String(e);
+    });
     return () => {
       destroyed = true;
       clearWaiting();
       clearTimeout(copiedTimer);
-      off.then((f) => f());
+      off.then((f) => f()).catch(() => {});
     };
   });
 
@@ -52,21 +64,29 @@
       error = "A Client ID is 32 letters and numbers, from your app's Settings page.";
       return;
     }
-    if (trimmed !== settings.spotifyClientId) {
-      const e = await onSave({ spotifyClientId: trimmed });
-      if (attempt !== connectAttempt) return;
-      if (e) return void (error = e);
-    }
+    waiting = true;
     try {
+      if (trimmed !== settings.spotifyClientId) {
+        const draft = clientId;
+        const e = await onSave({ spotifyClientId: trimmed });
+        if (attempt !== connectAttempt) return;
+        if (e) throw e;
+        if (clientId === draft) {
+          clientIdDirty = false;
+          clientId = trimmed;
+        }
+      }
       await api.spotifyConnect();
       if (attempt !== connectAttempt) return;
-      waiting = true;
       waitingTimer = setTimeout(() => {
         clearWaiting();
         error = "Spotify did not answer. Press Connect to try again.";
       }, 600_000);
     } catch (e) {
-      if (attempt === connectAttempt) error = String(e);
+      if (attempt === connectAttempt) {
+        clearWaiting();
+        error = String(e);
+      }
     }
   }
   async function disconnect() {
@@ -123,7 +143,7 @@
       <li>Copy the app's <strong>Client ID</strong> and paste it here.</li>
     </ol>
     <div class="connect">
-      <input type="text" placeholder="Client ID" spellcheck="false" bind:value={clientId} onkeydown={(e) => e.key === "Enter" && connect()} />
+      <input type="text" placeholder="Client ID" spellcheck="false" bind:value={clientId} oninput={() => (clientIdDirty = true)} onkeydown={(e) => e.key === "Enter" && connect()} />
       <button class="btn tally" onclick={connect} disabled={waiting}>{waiting ? "Waiting for browser…" : "Connect"}</button>
       {#if waiting}<button class="btn ghost" onclick={clearWaiting}>Cancel</button>{/if}
     </div>
