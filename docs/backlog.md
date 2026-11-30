@@ -383,7 +383,7 @@ Audit of `feat/improvement-loop` @ `0eada32` (2026-11-30), after Sprints 1–5. 
   - Vitest on `FocusView`: with `lineCount: 4` and 20 lines exactly four `.om-line` elements have non-zero opacity; with `lineCount: 7` seven (unchanged).
   - Existing `FocusView` tests pass; the preset line counts (7, 3, 5) look the same as before.
 
-### B-16 · Picking the "Other lines" colour resets its transparency
+### B-16 · Done · Sprint 6 · Picking the "Other lines" colour resets its transparency
 - **Type:** Bug · **Priority:** P2 · **Effort:** S · **Risk:** not risky (one colour string)
 - **Files:** `src/panel/StyleEditor.svelte` (module script and the picker), new `src/panel/StyleEditor.test.ts`
 - **Rationale:** The "Other lines" picker calls `withAlpha(e.currentTarget.value, 0.45)` (`src/panel/StyleEditor.svelte:87`) with a fixed alpha, but the built-in looks use others (Glass 0.55, Neon 0.4, `src/lib/presets.ts`). Touching the colour on Glass drops its dim lines from 0.55 to 0.45, and `set` (`:18`) flips the preset to "custom". `toHex` (`:126-132`) also falls back to white for anything but `#rgb`, `#rrggbb` or `rgb(a)`, so a hand-edited `#rrggbbaa` or `hsl(...)` shows a white swatch and the next edit silently replaces the value.
