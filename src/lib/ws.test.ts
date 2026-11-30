@@ -68,3 +68,52 @@ test("only valid snapshot frames are delivered", () => {
   expect(receive).toHaveBeenCalledExactlyOnceWith({ trackKey: "a|b" });
   dispose();
 });
+
+
+test("constructor failure reports disconnected, retries and delivers a snapshot", () => {
+  let attempts = 0;
+  vi.stubGlobal("WebSocket", class extends FakeSocket {
+    constructor(url: string) {
+      if (++attempts === 1) throw new DOMException("Blocked", "SecurityError");
+      super(url);
+    }
+  });
+  const receive = vi.fn();
+  const onStatus = vi.fn();
+  const dispose = connectSnapshots("ws://localhost/ws", receive, onStatus);
+  expect(onStatus).toHaveBeenLastCalledWith(false);
+  vi.advanceTimersByTime(499);
+  expect(FakeSocket.instances).toHaveLength(0);
+  vi.advanceTimersByTime(1);
+  expect(FakeSocket.instances).toHaveLength(1);
+  latest().onopen?.();
+  expect(onStatus).toHaveBeenLastCalledWith(true);
+  latest().onmessage?.({ data: '{"type":"snapshot","data":{"trackKey":"a|b"}}' });
+  expect(receive).toHaveBeenCalledExactlyOnceWith({ trackKey: "a|b" });
+  latest().onclose?.();
+  dispose();
+  vi.advanceTimersByTime(20000);
+  expect(FakeSocket.instances).toHaveLength(1);
+});
+
+test("dispose cancels retries after repeated constructor failures", () => {
+  let attempts = 0;
+  vi.stubGlobal("WebSocket", class {
+    constructor() {
+      attempts++;
+      throw new SyntaxError("Invalid URL");
+    }
+  });
+  const dispose = connectSnapshots("bad url", vi.fn());
+  vi.advanceTimersByTime(499);
+  expect(attempts).toBe(1);
+  vi.advanceTimersByTime(1);
+  expect(attempts).toBe(2);
+  vi.advanceTimersByTime(999);
+  expect(attempts).toBe(2);
+  vi.advanceTimersByTime(1);
+  expect(attempts).toBe(3);
+  dispose();
+  vi.advanceTimersByTime(20000);
+  expect(attempts).toBe(3);
+});

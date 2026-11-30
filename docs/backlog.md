@@ -392,7 +392,7 @@ Audit of `feat/improvement-loop` @ `0eada32` (2026-11-30), after Sprints 1–5. 
   - Vitest on the helpers: `alphaOf("rgba(244,244,245,0.55)")` is 0.55, `alphaOf("#fff")` is 1, `alphaOf("#ffffff80")` is about 0.5; `toHex("#11223344")` is `#112233`; the existing `toHex` and `withAlpha` cases still pass.
   - Vitest on the component: with the Glass look, changing "Other lines" calls `onChange` with `rgba(r,g,b,0.55)`; with a colour that has no alpha it uses 0.45.
 
-### I-13 · Overlay survives bad style values and bad endpoint input
+### I-13 · Done · Sprint 6 · Overlay survives bad style values and bad endpoint input
 - **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (frontend only; falls back to values the overlay already uses)
 - **Files:** `src/overlay/styleVars.ts`, `src/overlay/endpoints.ts`, `src/lib/ws.ts`, and their Vitest files
 - **Rationale:** Three crash or garble paths, none tested:

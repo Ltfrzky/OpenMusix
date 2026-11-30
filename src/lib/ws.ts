@@ -7,9 +7,21 @@ export function connectSnapshots(url: string, onSnapshot: (s: Snapshot) => void,
   let timer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
 
+  const reconnect = () => {
+    onStatus?.(false);
+    if (disposed) return;
+    timer = setTimeout(open, delay);
+    delay = Math.min(delay * 2, 5000);
+  };
+
   const open = () => {
     if (disposed) return;
-    ws = new WebSocket(url);
+    try {
+      ws = new WebSocket(url);
+    } catch {
+      reconnect();
+      return;
+    }
     ws.onopen = () => {
       delay = 500;
       onStatus?.(true);
@@ -22,12 +34,7 @@ export function connectSnapshots(url: string, onSnapshot: (s: Snapshot) => void,
         /* ignore malformed frames */
       }
     };
-    ws.onclose = () => {
-      onStatus?.(false);
-      if (disposed) return;
-      timer = setTimeout(open, delay);
-      delay = Math.min(delay * 2, 5000);
-    };
+    ws.onclose = reconnect;
     ws.onerror = () => ws?.close();
   };
 
