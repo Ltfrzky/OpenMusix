@@ -440,7 +440,7 @@ Audit of `feat/improvement-loop` @ `0eada32` (2026-11-30), after Sprints 1–5. 
   - Cargo test: a successful poll resets the age, so a slow but working connection never expires.
   - Existing Spotify and merger tests pass.
 
-### F-7 · `/currentline.txt`: the current lyric line as plain text for OBS — **RISKY** (new HTTP route)
+### F-7 · Done · Sprint 6 · `/currentline.txt`: the current lyric line as plain text for OBS — **RISKY** (new HTTP route)
 - **Type:** Feature · **Priority:** P2 · **Effort:** M · **Risk:** RISKY: a new route behind the existing Host guard, plus server-side timing math
 - **Files:** `src-tauri/src/server.rs`, `src/panel/ObsUrl.svelte` (one row) and its test, `README.md` (one sentence next to `/nowplaying.txt`)
 - **Rationale:** F-4 added `/nowplaying.txt` for OBS Text sources, but the next thing streamers ask for is the line being sung, in their own font and effects (a text source that reads a URL, or a bot). Today that needs the WebSocket and a script. The data is already in the snapshot behind `/api/nowplaying` (`src-tauri/src/server.rs:137-150`): synced lyrics, both offsets, the clock sample and the F-2 hide flag.

@@ -134,6 +134,31 @@ async fn nowplaying_text(State(st): State<AppState>) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], text).into_response()
 }
 
+/// Select the lyric at the overlay's effective position, without clock easing.
+fn current_line(snapshot: &crate::hub::Snapshot, now_ms: i64) -> String {
+    use crate::lyrics::LyricsStatus;
+    use crate::model::LyricsResult;
+    if snapshot.lyrics_hidden { return String::new(); }
+    let Some(np) = &snapshot.now_playing else { return String::new() };
+    let LyricsStatus::Ready(LyricsResult::Synced(lines)) = &snapshot.lyrics else {
+        return String::new();
+    };
+    let elapsed = if np.is_playing {
+        (i128::from(now_ms) - i128::from(np.sampled_at)).max(0)
+    } else { 0 };
+    let position = (i128::from(np.position_ms) + elapsed
+        + i128::from(snapshot.global_offset_ms) + i128::from(snapshot.track_offset_ms)).max(0);
+    lines.iter().rev().find(|line| i128::from(line.time_ms) <= position)
+        .map(|line| line.text.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
+}
+
+async fn currentline_text(State(st): State<AppState>) -> Response {
+    let snapshot = st.hub.current();
+    let text = current_line(&snapshot, crate::playback::system::now_unix_ms());
+    ([(header::CACHE_CONTROL, "no-store")], text).into_response()
+}
+
 async fn nowplaying_json(State(st): State<AppState>) -> Response {
     let data = st.hub.current().now_playing.map(|np| {
         let elapsed = if np.is_playing {
@@ -206,6 +231,7 @@ pub fn router(hub: Arc<Hub>, oauth: Arc<dyn OAuthCallback>, port: u16) -> Router
         .route("/ws", get(ws))
         .route("/nowplaying.txt", get(nowplaying_text))
         .route("/api/nowplaying", get(nowplaying_json))
+        .route("/currentline.txt", get(currentline_text))
         .route("/spotify/callback", get(spotify_callback))
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard_host))
         .with_state(state)
@@ -406,6 +432,99 @@ mod tests {
         let json = reqwest::get(&url).await.unwrap().json::<serde_json::Value>().await.unwrap();
         assert!(json["positionMs"].as_u64().unwrap() >= 6000);
         assert!(json["durationMs"].is_null());
+    }
+
+    fn synced_snapshot() -> Snapshot {
+        use crate::lyrics::LyricsStatus;
+        use crate::model::{LyricLine, LyricsResult, NowPlaying, Source, Track};
+        Snapshot {
+            now_playing: Some(NowPlaying {
+                track: Track::default(), position_ms: 0, sampled_at: 10000,
+                is_playing: true, source: Source::System,
+            }),
+            lyrics: LyricsStatus::Ready(LyricsResult::Synced(vec![
+                LyricLine { time_ms: 1000, text: "First".into() },
+                LyricLine { time_ms: 2000, text: " Second\n line\t here ".into() },
+            ])),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn current_line_follows_playback_and_offsets() {
+        let mut s = synced_snapshot();
+        assert_eq!(current_line(&s, 10999), "");
+        assert_eq!(current_line(&s, 11000), "First");
+        assert_eq!(current_line(&s, 11500), "First");
+        assert_eq!(current_line(&s, 12000), "Second line here");
+        // A future clock sample must not move playback backwards.
+        s.now_playing.as_mut().unwrap().position_ms = 1000;
+        assert_eq!(current_line(&s, 9000), "First");
+        s.now_playing.as_mut().unwrap().is_playing = false;
+        assert_eq!(current_line(&s, 99999), "First");
+        s.track_offset_ms = 1000;
+        assert_eq!(current_line(&s, 10000), "Second line here");
+        s.track_offset_ms = 0;
+        s.global_offset_ms = 1000;
+        assert_eq!(current_line(&s, 10000), "Second line here");
+        s.track_offset_ms = -10000;
+        assert_eq!(current_line(&s, 10000), "");
+        if let crate::lyrics::LyricsStatus::Ready(crate::model::LyricsResult::Synced(lines)) = &mut s.lyrics {
+            lines[0].time_ms = 0;
+        }
+        assert_eq!(current_line(&s, 10000), "First");
+        s.now_playing.as_mut().unwrap().position_ms = u64::MAX;
+        s.now_playing.as_mut().unwrap().is_playing = true;
+        s.global_offset_ms = i32::MAX;
+        s.track_offset_ms = i32::MAX;
+        assert_eq!(current_line(&s, i64::MAX), "Second line here");
+    }
+
+    #[test]
+    fn current_line_requires_visible_synced_lyrics_and_a_track() {
+        use crate::lyrics::LyricsStatus;
+        use crate::model::LyricsResult;
+        let mut s = synced_snapshot();
+        s.lyrics_hidden = true;
+        assert_eq!(current_line(&s, 12000), "");
+        s.lyrics_hidden = false;
+        s.now_playing = None;
+        assert_eq!(current_line(&s, 12000), "");
+        for lyrics in [
+            LyricsStatus::Loading, LyricsStatus::Error,
+            LyricsStatus::Ready(LyricsResult::PlainOnly("Plain".into())),
+            LyricsStatus::Ready(LyricsResult::Instrumental),
+            LyricsStatus::Ready(LyricsResult::NotFound),
+            LyricsStatus::Ready(LyricsResult::Synced(vec![])),
+        ] {
+            let s = Snapshot { lyrics, ..synced_snapshot() };
+            assert_eq!(current_line(&s, 12000), "");
+        }
+    }
+
+    #[tokio::test]
+    async fn currentline_text_is_uncached_utf8_and_guarded() {
+        let (hub, port, _sd) = boot().await;
+        let client = reqwest::Client::new();
+        let url = format!("http://127.0.0.1:{port}/currentline.txt");
+        let response = client.get(&url).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.text().await.unwrap(), "");
+        let mut snapshot = synced_snapshot();
+        let np = snapshot.now_playing.as_mut().unwrap();
+        np.is_playing = false;
+        np.position_ms = 2000;
+        hub.modify(|s| *s = snapshot);
+        let response = client.get(&url).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert_eq!(response.headers()["content-type"], "text/plain; charset=utf-8");
+        assert!(!response.headers().contains_key("access-control-allow-origin"));
+        assert_eq!(response.text().await.unwrap(), "Second line here");
+        let response = client.get(&url).header("host", "evil.example").send().await.unwrap();
+        assert_eq!(response.status(), 403);
+        hub.modify(|s| s.now_playing = None);
+        assert_eq!(client.get(&url).send().await.unwrap().text().await.unwrap(), "");
     }
 
     #[test]

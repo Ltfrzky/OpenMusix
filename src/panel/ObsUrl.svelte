@@ -86,7 +86,7 @@
     <p class="hint">Plain text for URL readers, JSON for bots. Empty text and JSON null when idle.</p>
   </header>
   <ul>
-    {#each [{ id: "text", path: "/nowplaying.txt" }, { id: "JSON", path: "/api/nowplaying" }] as r (r.id)}
+    {#each [{ id: "text", path: "/nowplaying.txt" }, { id: "JSON", path: "/api/nowplaying" }, { id: "current line", path: "/currentline.txt" }] as r (r.id)}
       {@const url = `http://127.0.0.1:${port}${r.path}`}
       <li>
         <div class="txt">
