@@ -188,6 +188,20 @@ async fn with_expiry<F: std::future::Future>(
     }
 }
 
+async fn wait_for_next_poll(
+    delay: Duration,
+    rate_limited: bool,
+    spotify_used: &mut watch::Receiver<bool>,
+    wake: &Notify,
+) {
+    tokio::select! {
+        _ = tokio::time::sleep(delay) => {}
+        // An OS-side change (track skip, seek) re-polls at once, unless we're backing off.
+        _ = wake.notified(), if !rate_limited => {}
+        _ = spotify_used.changed(), if !rate_limited => {}
+    }
+}
+
 /// Poll forever while connected. `client_id` is read fresh each round (Settings may change it).
 pub async fn run_poller(
     auth: Arc<SpotifyAuth>,
@@ -253,14 +267,7 @@ pub async fn run_poller(
         }
         let delay = next_poll_delay(*spotify_used.borrow_and_update(), retry_after);
         let rate_limited = retry_after.is_some();
-        let wait = async {
-            tokio::select! {
-                _ = tokio::time::sleep(delay) => {}
-                // An OS-side change (track skip, seek) re-polls at once, unless we're backing off.
-                _ = wake.notified(), if !rate_limited => {}
-                _ = spotify_used.changed() => {}
-            }
-        };
+        let wait = wait_for_next_poll(delay, rate_limited, &mut spotify_used, &wake);
         if with_expiry(wait, &mut last, last_success, &tx).await.is_none() {
             return;
         }
@@ -301,6 +308,48 @@ mod tests {
         assert!(!auth.is_connected(), "a missing refresh token must disconnect");
         task.abort();
     }
+    #[tokio::test(start_paused = true)]
+    async fn rate_limited_wait_ignores_usage_changes_and_wakes() {
+        let (used_tx, mut used_rx) = watch::channel(true);
+        let wake = Notify::new();
+        let delay = next_poll_delay(*used_rx.borrow_and_update(), Some(60));
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut last = Some(parse_currently_playing(200, TRACK, 5000));
+        let success = Some(Instant::now() - STALE_AFTER - Duration::from_secs(1));
+        {
+            let wait = wait_for_next_poll(delay, true, &mut used_rx, &wake);
+            let wait = with_expiry(wait, &mut last, success, &tx);
+            tokio::pin!(wait);
+            assert!(futures_util::poll!(&mut wait).is_pending());
+            assert_eq!(rx.try_recv().unwrap(), PlaybackEvent::Spotify(None));
+            // The pipeline stops using Spotify when its sample expires.
+            used_tx.send(false).unwrap();
+            wake.notify_one();
+            assert!(futures_util::poll!(&mut wait).is_pending());
+            tokio::time::advance(delay - Duration::from_millis(1)).await;
+            assert!(futures_util::poll!(&mut wait).is_pending());
+            tokio::time::advance(Duration::from_millis(1)).await;
+            assert_eq!(wait.await, Some(()));
+        }
+        assert!(used_rx.has_changed().unwrap());
+        // Consume the guarded-off change before computing the next delay, as the poller does.
+        assert_eq!(next_poll_delay(*used_rx.borrow_and_update(), None), Duration::from_secs(10));
+        assert!(!used_rx.has_changed().unwrap());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn normal_wait_wakes_on_usage_change() {
+        let (used_tx, mut used_rx) = watch::channel(false);
+        let wake = Notify::new();
+        let delay = next_poll_delay(*used_rx.borrow_and_update(), None);
+        let wait = wait_for_next_poll(delay, false, &mut used_rx, &wake);
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        used_tx.send(true).unwrap();
+        assert!(futures_util::poll!(&mut wait).is_ready());
+    }
+
     #[test] fn poll_delays() {
         assert_eq!(next_poll_delay(true, None), Duration::from_secs(2));
         assert_eq!(next_poll_delay(false, None), Duration::from_secs(10));

@@ -146,8 +146,8 @@ fn current_line(snapshot: &crate::hub::Snapshot, now_ms: i64) -> String {
     let elapsed = if np.is_playing {
         (i128::from(now_ms) - i128::from(np.sampled_at)).max(0)
     } else { 0 };
-    let position = (i128::from(np.position_ms) + elapsed
-        + i128::from(snapshot.global_offset_ms) + i128::from(snapshot.track_offset_ms)).max(0);
+    let position = i128::from(np.position_ms) + elapsed
+        + i128::from(snapshot.global_offset_ms) + i128::from(snapshot.track_offset_ms);
     lines.iter().rev().find(|line| i128::from(line.time_ms) <= position)
         .map(|line| line.text.split_whitespace().collect::<Vec<_>>().join(" "))
         .unwrap_or_default()
@@ -472,12 +472,27 @@ mod tests {
         if let crate::lyrics::LyricsStatus::Ready(crate::model::LyricsResult::Synced(lines)) = &mut s.lyrics {
             lines[0].time_ms = 0;
         }
-        assert_eq!(current_line(&s, 10000), "First");
+        assert_eq!(current_line(&s, 10000), "");
         s.now_playing.as_mut().unwrap().position_ms = u64::MAX;
         s.now_playing.as_mut().unwrap().is_playing = true;
         s.global_offset_ms = i32::MAX;
         s.track_offset_ms = i32::MAX;
         assert_eq!(current_line(&s, i64::MAX), "Second line here");
+    }
+
+    #[test]
+    fn current_line_at_zero_waits_for_negative_offsets() {
+        let mut s = synced_snapshot();
+        if let crate::lyrics::LyricsStatus::Ready(crate::model::LyricsResult::Synced(lines)) = &mut s.lyrics {
+            lines[0].time_ms = 0;
+        }
+        for (global, track) in [(-100, 0), (0, -100), (50, -150)] {
+            s.global_offset_ms = global;
+            s.track_offset_ms = track;
+            assert_eq!(current_line(&s, 10000), "");
+            assert_eq!(current_line(&s, 10099), "");
+            assert_eq!(current_line(&s, 10100), "First");
+        }
     }
 
     #[test]
