@@ -6,6 +6,7 @@ use std::path::Path;
 
 /// Compare Windows-safe filenames, accepting omitted characters or underscore replacements.
 fn filename_keys(s: &str) -> [String; 2] {
+    let s = s.trim_end_matches(['.', ' ']);
     let illegal = |c: char| r#"\/:*?"<>|_"#.contains(c);
     let removed: String = s.chars().filter(|&c| !illegal(c)).collect();
     let spaced: String = s.chars().map(|c| if illegal(c) { ' ' } else { c }).collect();
@@ -48,6 +49,9 @@ fn has_plain_text(text: &str) -> bool {
 
 /// Look for an override file whose stem `Artist - Title` matches the track.
 pub fn find_local(dir: &Path, t: &Track) -> Option<LyricsResult> {
+    // Reuse export's sanitization and byte limit rather than matching arbitrary prefixes.
+    let exported_name = super::export::lrc_file_name(t);
+    let exported_stem = match_key(exported_name.strip_suffix(".lrc").unwrap());
     let want_artist = filename_keys(&clean_artist(&t.artist));
     let want_title = filename_keys(&clean_title(&t.title, &t.artist));
     let mut paths: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path()).collect();
@@ -58,7 +62,8 @@ pub fn find_local(dir: &Path, t: &Track) -> Option<LyricsResult> {
         }
         let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
         let Some((a, ti)) = stem.split_once(" - ") else { continue };
-        if !filename_matches(&filename_keys(&clean_artist(a)), &want_artist) || !filename_matches(&filename_keys(&clean_title(ti, a)), &want_title) {
+        if match_key(stem) != exported_stem
+            && (!filename_matches(&filename_keys(&clean_artist(a)), &want_artist) || !filename_matches(&filename_keys(&clean_title(ti, a)), &want_title)) {
             continue;
         }
         let Ok(bytes) = std::fs::read(&p) else { continue };
@@ -101,6 +106,23 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             std::fs::write(d.path().join(file), "[00:01.00]hi").unwrap();
             assert!(matches!(find_local(d.path(), &t(title, artist)), Some(LyricsResult::Synced(_))), "{file}");
+        }
+    }
+    #[test] fn trailing_dots_and_spaces_are_insignificant_on_both_sides() {
+        for (filename, wanted) in [("Artist - Song.lrc", "Song. "), ("Artist - Song. .lrc", "Song")] {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(d.path().join(filename), "words").unwrap();
+            assert_eq!(find_local(d.path(), &t(wanted, "Artist")), Some(LyricsResult::PlainOnly("words".into())));
+        }
+    }
+    #[test] fn long_names_only_accept_the_exported_truncation() {
+        let d = tempfile::tempdir().unwrap();
+        let track = t(&"a".repeat(101), "Artist");
+        for length in [99, 102] {
+            let path = d.path().join(format!("Artist - {}.lrc", "a".repeat(length)));
+            std::fs::write(&path, "wrong").unwrap();
+            assert!(find_local(d.path(), &track).is_none());
+            std::fs::remove_file(path).unwrap();
         }
     }
     #[test] fn filenames_preserve_real_word_boundaries() {

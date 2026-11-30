@@ -32,6 +32,18 @@ pub fn lrc_file_name(track: &Track) -> String {
     format!("{} - {}.lrc", safe_part(&clean_artist(&track.artist)), safe_part(&clean_title(&track.title, &track.artist)))
 }
 
+/// Create an override without replacing an existing file.
+pub(super) fn write_new(path: &std::path::Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    if let Err(error) = write(&mut file) {
+        // Close before removing so cleanup also works on Windows.
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -46,6 +58,23 @@ mod tests {
         let text = format_lrc(&lines);
         assert_eq!(text, "[00:00.00]start\n[00:01.234]precise\n[10:12.34]\n");
         assert_eq!(parse_lrc(&text), lines);
+    }
+
+    #[test] fn failed_write_removes_partial_file_and_allows_retry() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("Artist - Song.lrc");
+        let error = write_new(&path, |file| {
+            file.write_all(b"[00:01.00]partial")?;
+            Err(std::io::Error::other("simulated write failure"))
+        }).unwrap_err();
+        assert_eq!(error.to_string(), "simulated write failure");
+        assert!(!path.exists());
+        write_new(&path, |file| file.write_all(b"[00:01.00]complete")).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[00:01.00]complete");
+        let error = write_new(&path, |_| panic!("existing files must not be opened")).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[00:01.00]complete");
     }
 
     #[test] fn filenames_are_clean_safe_and_bounded() {

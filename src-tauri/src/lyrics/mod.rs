@@ -41,8 +41,7 @@ impl LyricsService {
         use std::io::Write;
         std::fs::create_dir_all(&self.local_dir)?;
         let path = self.local_dir.join(export::lrc_file_name(track));
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
-        file.write_all(export::format_lrc(lines).as_bytes())?;
+        export::write_new(&path, |file| file.write_all(export::format_lrc(lines).as_bytes()))?;
         Ok(path)
     }
 
@@ -125,6 +124,23 @@ mod tests {
             let error = s.export_local(&track, &[]).unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
             assert_eq!(std::fs::read(&path).unwrap(), original);
+        }
+    }
+
+    #[test] fn exported_names_with_trailing_dots_and_long_parts_round_trip() {
+        let lines = vec![crate::model::LyricLine { time_ms: 1000, text: "mine".into() }];
+        for track in [
+            Track { title: "Song.".into(), ..song() },
+            Track { artist: "Artist. ".into(), title: "Song... ".into(), ..song() },
+            Track { title: "a".repeat(101), ..song() },
+            Track { title: "\u{591c}".repeat(34), ..song() },
+            Track { artist: "a".repeat(101), ..song() },
+            Track { artist: "\u{591c}".repeat(34), ..song() },
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let s = svc(d.path(), "http://127.0.0.1:9");
+            s.export_local(&track, &lines).unwrap();
+            assert_eq!(local::find_local(s.local_dir(), &track), Some(LyricsResult::Synced(lines.clone())), "{track:?}");
         }
     }
 
