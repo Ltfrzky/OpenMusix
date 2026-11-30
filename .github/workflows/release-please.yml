@@ -1,0 +1,28 @@
+name: Release PR
+# Keeps a "chore(release)" PR open on main. Merging it bumps every version location, updates
+# CHANGELOG.md, tags vX.Y.Z and starts the Release workflow (which builds the installers).
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: rp
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+      # Tags pushed with GITHUB_TOKEN do not trigger other workflows, so start the build explicitly.
+      - name: Build installers for the new release
+        if: steps.rp.outputs.release_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.rp.outputs.tag_name }}
+        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"

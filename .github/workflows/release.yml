@@ -2,6 +2,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch: # started by release-please.yml; run it on the tag ref
 
 permissions:
   contents: write
