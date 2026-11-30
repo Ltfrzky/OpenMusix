@@ -293,7 +293,7 @@ Audit of `feat/improvement-loop` @ `5f6e775` (2026-11-30), after Sprints 1–4. 
 | B-13 | A busy port typed in Settings takes the working overlay offline | Bug | P1 | M | RISKY | `commands.rs`, `app.rs` |
 | F-6 | Save the current synced lyrics as an editable local `.lrc` | Feature | P2 | M | | `lyrics/export.rs` (new), `lyrics/mod.rs`, `commands.rs`, `lib.rs`, `panel/api.ts`, `panel/NowPlayingCard.svelte` |
 
-### B-12 · An empty or unreadable local `.lrc` hides the downloaded lyrics
+### B-12 · Done · Sprint 5 · An empty or unreadable local `.lrc` hides the downloaded lyrics
 - **Type:** Bug · **Priority:** P1 · **Effort:** S · **Risk:** not risky (only changes which local file is used; the no-match path is the existing LRCLIB flow)
 - **Files:** `src-tauri/src/lyrics/local.rs` (tests; one wiremock test in `lyrics/mod.rs`)
 - **Rationale:** `find_local` (`src-tauri/src/lyrics/local.rs:48-55`) returns the first name match without checking its content. A blank file (a new text document renamed to `Artist - Song.lrc`, or a file holding only `[ti:]`/`[ar:]` tags) has no timed lines, so line 52 returns `PlainOnly("")`. Local files win (`lyrics/mod.rs:48`), so the overlay shows "No synced lyrics" and the working LRCLIB lyrics are never fetched. Separately, `std::fs::read(&p).ok()?` at `local.rs:48` returns `None` from the whole function when one matching file can't be read (locked by an editor, permission error), so a second matching file is never tried.

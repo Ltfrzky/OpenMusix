@@ -110,6 +110,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_local_file_falls_through_to_lrclib() {
+        let m = MockServer::start().await;
+        Mock::given(method("GET")).and(path("/api/get"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id":1,"trackName":"Song","artistName":"Artist","duration":200.0,"instrumental":false,"plainLyrics":"downloaded","syncedLyrics":"[00:01.00]downloaded"})))
+            .expect(1).mount(&m).await;
+        let d = tempfile::tempdir().unwrap();
+        let s = svc(d.path(), &m.uri());
+        std::fs::create_dir_all(s.local_dir()).unwrap();
+        std::fs::write(s.local_dir().join("Artist - Song.lrc"), "").unwrap();
+        assert_eq!(s.resolve(&song()).await, Ok(LyricsResult::Synced(vec![
+            crate::model::LyricLine { time_ms: 1000, text: "downloaded".into() },
+        ])));
+    }
+
+    #[tokio::test]
     async fn network_error_not_cached() {
         let m = MockServer::start().await;
         Mock::given(method("GET")).and(path("/api/get")).respond_with(ResponseTemplate::new(503)).mount(&m).await;
