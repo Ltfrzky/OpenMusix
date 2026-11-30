@@ -9,8 +9,11 @@ All browser Origins, including the app's own Origin, require `?token=TOKEN`.
 Copy the URL or regenerate the per-install token in Settings or the OBS URL panel.
 Missing or wrong browser tokens receive HTTP 403. Clients without an Origin need no
 token. This is local access, not authentication against other programs on your PC.
-Regeneration rejects the old token on the next connection; already-open connections
-continue. Never publish a token URL or put it in logs or shared overlay source.
+Regeneration closes existing connections authenticated with a token and rejects
+the old token on future connections. No-Origin clients that sent no token stay connected.
+A supplied nonempty token must be valid even without an Origin; an empty query
+value is treated as absent. Never publish a token URL or put it in logs or shared
+overlay source.
 
 ```js
 const socket = new WebSocket("ws://127.0.0.1:7878/api/v1/ws?token=YOUR_TOKEN");
@@ -28,6 +31,9 @@ by the current line on playback changes, or a changed line at a timed boundary. 
 snapshots may be coalesced for slow readers. Reconnect to get current state;
 there is no replay or client subscription command. Ignore unknown fields and event
 types for forward compatibility within v1.
+
+At most 32 public API connections may be open per server. Additional upgrades
+receive HTTP 503 until a connection closes. This limit does not apply to `/ws`.
 
 The API is read-only. Any incoming frame closes the connection. Incoming messages
 and frames are limited to 4 KiB. Outgoing events are limited to 1 MiB each;

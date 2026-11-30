@@ -155,12 +155,13 @@ fn next_boundary(s: &Snapshot, now: i64) -> Option<Duration> {
         return None;
     };
     let position = crate::server::playback_position(s, now)? + offset(s);
+    let clock_wait = (i128::from(s.now_playing.as_ref()?.sampled_at) - i128::from(now)).max(0);
     lines
         .iter()
         .map(|l| i128::from(l.time_ms))
         .filter(|&t| t > position)
         .min()
-        .map(|t| Duration::from_millis((t - position).min(i128::from(u64::MAX)) as u64))
+        .map(|t| Duration::from_millis((clock_wait + t - position).min(i128::from(u64::MAX)) as u64))
 }
 
 async fn send(socket: &mut WebSocket, event: &Event) -> bool {
@@ -179,9 +180,24 @@ async fn send_deadline(send: impl std::future::Future<Output = Result<(), axum::
     )
 }
 
-pub async fn pump(mut socket: WebSocket, hub: Arc<Hub>, base: String) {
+pub async fn pump(mut socket: WebSocket, hub: Arc<Hub>, base: String, mut auth: Option<tokio::sync::watch::Receiver<()>>) {
+    tokio::select! {
+        _ = pump_events(&mut socket, hub, base) => {}
+        _ = async {
+            match &mut auth {
+                Some(rx) => { let _ = rx.changed().await; }
+                None => std::future::pending::<()>().await,
+            }
+        } => {
+            // Rotation cancels even an in-flight send. Bound the closing handshake too.
+            let _ = tokio::time::timeout(Duration::from_secs(1), socket.send(Message::Close(None))).await;
+        }
+    }
+}
+
+async fn pump_events(socket: &mut WebSocket, hub: Arc<Hub>, base: String) {
     let mut rx = hub.subscribe();
-    if !send(&mut socket, &Event::Hello { version: 1 }).await {
+    if !send(socket, &Event::Hello { version: 1 }).await {
         return;
     }
     let mut previous = vec![];
@@ -190,7 +206,7 @@ pub async fn pump(mut socket: WebSocket, hub: Arc<Hub>, base: String) {
         let snapshot = rx.borrow_and_update().clone();
         let events = state_events(&snapshot, &base);
         for (index, event) in events.iter().enumerate() {
-            if previous.get(index) != Some(event) && !send(&mut socket, event).await {
+            if previous.get(index) != Some(event) && !send(socket, event).await {
                 return;
             }
         }
@@ -203,7 +219,7 @@ pub async fn pump(mut socket: WebSocket, hub: Arc<Hub>, base: String) {
         // A changed track/lyrics must publish its line even if its text and timing match.
         if (line != previous_line || previous != events)
             && let Some(event) = &line
-            && !send(&mut socket, event).await
+            && !send(socket, event).await
         {
             return;
         }
@@ -351,6 +367,22 @@ mod tests {
         }
         s.now_playing = None;
         assert_eq!(state_events(&s, ""), [Event::Idle]);
+    }
+
+    #[test]
+    fn future_sample_boundary_waits_for_wall_clock_to_catch_up() {
+        let mut s = fixture();
+        let np = s.now_playing.as_mut().unwrap();
+        np.is_playing = true;
+        np.position_ms = 749; // Effective position 999: one millisecond before the first line.
+        assert_eq!(next_boundary(&s, 5000), Some(Duration::from_millis(5001)));
+        assert_eq!(next_boundary(&s, 9999), Some(Duration::from_millis(2)));
+        assert_eq!(next_boundary(&s, 10000), Some(Duration::from_millis(1)));
+        assert!(line_event(&s, 10000).is_none());
+        assert!(line_event(&s, 10001).is_some());
+        assert_eq!(next_boundary(&s, 10001), Some(Duration::from_millis(1000)));
+        s.now_playing.as_mut().unwrap().sampled_at = i64::MAX;
+        assert_eq!(next_boundary(&s, i64::MIN), Some(Duration::from_millis(u64::MAX)));
     }
 
     #[test]

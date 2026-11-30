@@ -10,7 +10,7 @@ use axum::{
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Semaphore};
 
 #[derive(RustEmbed)]
 #[folder = "../dist"]
@@ -55,6 +55,7 @@ struct AppState {
     hub: Arc<Hub>,
     oauth: Arc<dyn OAuthCallback>,
     port: u16,
+    api_slots: Arc<Semaphore>,
 }
 
 /// Public name that always resolves to 127.0.0.1. TikTok LIVE Studio refuses `localhost` and raw IPs
@@ -225,12 +226,23 @@ async fn ws(State(st): State<AppState>, headers: axum::http::HeaderMap, up: WebS
 struct ApiQuery { token: Option<String> }
 
 async fn api_ws(State(st): State<AppState>, headers: axum::http::HeaderMap, Query(query): Query<ApiQuery>, up: WebSocketUpgrade) -> Response {
-    if headers.contains_key(header::ORIGIN) && !query.token.as_deref().is_some_and(|t| st.hub.api_token_matches(t)) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
+    let auth = match query.token.as_deref().filter(|token| !token.is_empty()) {
+        Some(token) => match st.hub.authenticate_api_token(token) {
+            Some(rx) => Some(rx),
+            None => return StatusCode::FORBIDDEN.into_response(),
+        },
+        None if headers.contains_key(header::ORIGIN) => return StatusCode::FORBIDDEN.into_response(),
+        None => None,
+    };
+    let Ok(permit) = st.api_slots.clone().try_acquire_owned() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     up.max_message_size(4096).max_frame_size(4096).write_buffer_size(0)
         .max_write_buffer_size(crate::api_ws::MAX_EVENT_BYTES + 1024)
-        .on_upgrade(move |socket| crate::api_ws::pump(socket, st.hub, format!("http://127.0.0.1:{}", st.port)))
+        .on_upgrade(move |socket| async move {
+            let _permit = permit;
+            crate::api_ws::pump(socket, st.hub, format!("http://127.0.0.1:{}", st.port), auth).await;
+        })
 }
 
 async fn pump(mut socket: WebSocket, hub: Arc<Hub>) {
@@ -257,7 +269,7 @@ async fn pump(mut socket: WebSocket, hub: Arc<Hub>) {
 }
 
 pub fn router(hub: Arc<Hub>, oauth: Arc<dyn OAuthCallback>, port: u16) -> Router {
-    let state = AppState { hub, oauth, port };
+    let state = AppState { hub, oauth, port, api_slots: Arc::new(Semaphore::new(32)) };
     Router::new()
         .route("/", get(|| async { Redirect::temporary("/overlay") }))
         .route("/overlay", get(overlay))
@@ -357,6 +369,59 @@ mod tests {
         let mut req = format!("ws://127.0.0.1:{port}/api/v1/ws?token={}", "b".repeat(64)).into_client_request().unwrap();
         req.headers_mut().insert("origin", "https://foreign.example".parse().unwrap());
         assert!(tokio_tungstenite::connect_async(req).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn public_api_connection_limit_rejects_33rd_and_releases_disconnected_slot() {
+        use tokio_tungstenite::tungstenite::Error;
+        let (_hub, port, _sd) = boot().await;
+        let url = format!("ws://127.0.0.1:{port}/api/v1/ws");
+        let mut sockets = Vec::new();
+        for _ in 0..32 {
+            let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+            assert_eq!(next_json(&mut ws).await["type"], "hello");
+            sockets.push(ws);
+        }
+        assert!(matches!(tokio_tungstenite::connect_async(&url).await, Err(Error::Http(r)) if r.status() == 503));
+        let (mut internal, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws")).await.unwrap();
+        assert_eq!(next_json(&mut internal).await["type"], "snapshot");
+        sockets.pop().unwrap().close(None).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                match tokio_tungstenite::connect_async(&url).await {
+                    Ok((mut ws, _)) => { assert_eq!(next_json(&mut ws).await["type"], "hello"); break; }
+                    Err(Error::Http(r)) if r.status() == 503 => tokio::task::yield_now().await,
+                    _ => panic!("unexpected connection failure"),
+                }
+            }
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn public_api_rotation_closes_token_clients_but_keeps_tokenless_clients() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let (hub, port, _sd) = boot().await;
+        hub.set_api_token("a".repeat(64));
+        let url = format!("ws://127.0.0.1:{port}/api/v1/ws");
+        let mut authenticated = Vec::new();
+        for origin in [None, Some("https://foreign.example")] {
+            let mut req = format!("{url}?token={}", "a".repeat(64)).into_client_request().unwrap();
+            if let Some(origin) = origin { req.headers_mut().insert("origin", origin.parse().unwrap()); }
+            let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+            assert_eq!(next_json(&mut ws).await["type"], "hello");
+            assert_eq!(next_json(&mut ws).await["type"], "idle");
+            authenticated.push(ws);
+        }
+        let (mut tokenless, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        next_json(&mut tokenless).await;
+        next_json(&mut tokenless).await;
+        hub.set_api_token("b".repeat(64));
+        for mut ws in authenticated {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(2), ws.next()).await.unwrap();
+            assert!(matches!(frame, Some(Ok(TMsg::Close(_)))));
+        }
+        hub.modify(|s| *s = synced_snapshot());
+        assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(2), next_json(&mut tokenless)).await.unwrap()["type"], "track");
     }
 
     #[tokio::test]

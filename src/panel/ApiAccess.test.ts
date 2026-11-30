@@ -38,3 +38,36 @@ test("clipboard failure offers manual copy and successful save shows the new tok
   await view.rerender({ port: 7878, token: token!.apiToken!, onSave });
   expect(view.getByRole("status").textContent).toContain("Token regenerated");
 });
+
+
+test("masks token and URL by default and toggles both without changing copy values", async () => {
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const view = render(ApiAccess, { port: 7878, token: "secret", onSave: async () => null });
+  const token = view.getByLabelText("API token") as HTMLInputElement;
+  const url = view.getByLabelText("API URL") as HTMLInputElement;
+  expect([token.type, url.type]).toEqual(["password", "password"]);
+  await fireEvent.click(view.getByRole("button", { name: "Show API credentials" }));
+  expect([token.type, url.type]).toEqual(["text", "text"]);
+  await fireEvent.click(view.getByRole("button", { name: "Hide API credentials" }));
+  expect([token.type, url.type]).toEqual(["password", "password"]);
+  await fireEvent.click(view.getByText("Copy token"));
+  expect(writeText).toHaveBeenLastCalledWith("secret");
+  await fireEvent.click(view.getByText("Copy API URL"));
+  expect(writeText).toHaveBeenLastCalledWith("ws://127.0.0.1:7878/api/v1/ws?token=secret");
+});
+
+test("disables both copy buttons until a rejecting regenerate save settles", async () => {
+  let reject!: (reason: unknown) => void;
+  const onSave = vi.fn(() => new Promise<string | null>((_resolve, r) => { reject = r; }));
+  const view = render(ApiAccess, { port: 7878, token: "confirmed", onSave });
+  const copyUrl = view.getByText("Copy API URL") as HTMLButtonElement;
+  const copyToken = view.getByText("Copy token") as HTMLButtonElement;
+  await fireEvent.click(view.getByText("Regenerate token"));
+  expect(copyUrl.disabled).toBe(true);
+  expect(copyToken.disabled).toBe(true);
+  reject(new Error("Disk full"));
+  await vi.waitFor(() => expect(copyUrl.disabled).toBe(false));
+  expect(copyToken.disabled).toBe(false);
+  expect(view.getByRole("status").textContent).toContain("Could not regenerate");
+});
