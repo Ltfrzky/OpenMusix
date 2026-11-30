@@ -347,7 +347,7 @@ Audit of `feat/improvement-loop` @ `5f6e775` (2026-11-30), after Sprints 1–4. 
   - Existing `apply_port_restart` tests pass; the floating window is only reconnected on success.
   - Cargo test: `apply_nudge(&mut map, "k", i32::MAX)` and `i32::MIN` clamp to ±2000 with no panic.
 
-### F-6 · Save the current synced lyrics as an editable local `.lrc`
+### F-6 · Done · Sprint 5 · Save the current synced lyrics as an editable local `.lrc`
 - **Type:** Feature · **Priority:** P2 · **Effort:** M · **Risk:** not risky (writes one new file in the lyrics folder and never overwrites)
 - **Files:** `src-tauri/src/lyrics/export.rs` (new), `src-tauri/src/lyrics/mod.rs` (module line and one method), `src-tauri/src/commands.rs`, `src-tauri/src/lib.rs` (register the command), `src/panel/api.ts`, `src/panel/NowPlayingCard.svelte` and its test
 - **Rationale:** The only fix for lyrics that are slightly wrong (a missing line, a typo) is to write a `.lrc` from scratch (README, "Your own lyrics"), because the app has no way to turn the lyrics it already downloaded into a file. "Hide lyrics" (F-2) and per-song timing (F-3) only cover the case where the whole result is wrong. A Save button gives users a correct starting file, and local files already win (`lyrics/mod.rs:48`).

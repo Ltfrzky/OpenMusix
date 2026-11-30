@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod export;
 pub mod local;
 pub mod lrclib;
 pub mod matching;
@@ -33,6 +34,16 @@ impl LyricsService {
 
     pub fn local_dir(&self) -> &std::path::Path {
         &self.local_dir
+    }
+
+    /// Save an editable override without replacing any existing file.
+    pub fn export_local(&self, track: &Track, lines: &[crate::model::LyricLine]) -> std::io::Result<PathBuf> {
+        use std::io::Write;
+        std::fs::create_dir_all(&self.local_dir)?;
+        let path = self.local_dir.join(export::lrc_file_name(track));
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        file.write_all(export::format_lrc(lines).as_bytes())?;
+        Ok(path)
     }
 
     pub fn clear_cache(&self) -> std::io::Result<()> {
@@ -97,6 +108,24 @@ mod tests {
     fn song() -> Track { Track { title: "Song".into(), artist: "Artist".into(), duration_ms: Some(200_000), ..Default::default() } }
     fn svc(root: &std::path::Path, base: &str) -> LyricsService {
         LyricsService::new(root.join("lyrics"), root.join("cache"), lrclib::LrclibClient::new(Url::parse(base).unwrap()))
+    }
+
+    #[test] fn export_round_trips_through_local_lookup_and_never_overwrites() {
+        let d = tempfile::tempdir().unwrap();
+        let s = svc(d.path(), "http://127.0.0.1:9");
+        let lines = vec![
+            crate::model::LyricLine { time_ms: 0, text: "start".into() },
+            crate::model::LyricLine { time_ms: 1234, text: "precise".into() },
+            crate::model::LyricLine { time_ms: 612_340, text: "".into() },
+        ];
+        for track in [song(), Track { artist: "AC/DC".into(), title: "Who Are You?".into(), ..song() }] {
+            let path = s.export_local(&track, &lines).unwrap();
+            assert_eq!(local::find_local(s.local_dir(), &track), Some(LyricsResult::Synced(lines.clone())));
+            let original = std::fs::read(&path).unwrap();
+            let error = s.export_local(&track, &[]).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+        }
     }
 
     #[tokio::test]

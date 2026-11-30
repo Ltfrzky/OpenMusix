@@ -323,6 +323,20 @@ pub async fn reload_lyrics(ctx: Ctx<'_>) -> Result<(), String> {
     ctx.playback_tx.send(crate::playback::PlaybackEvent::ReloadLyrics { track_key }).await.map_err(err)
 }
 
+/// Use one hub snapshot so the track and lyrics always belong together.
+fn save_snapshot_as_local(lyrics: &crate::lyrics::LyricsService, snapshot: &Snapshot) -> Result<String, String> {
+    let playing = snapshot.now_playing.as_ref().ok_or("Nothing is playing.")?;
+    let crate::lyrics::LyricsStatus::Ready(crate::model::LyricsResult::Synced(lines)) = &snapshot.lyrics else {
+        return Err("Only synced lyrics can be saved as .lrc.".into());
+    };
+    lyrics.export_local(&playing.track, lines).map(|path| path.to_string_lossy().into_owned()).map_err(err)
+}
+
+#[tauri::command]
+pub fn save_lyrics_as_local(ctx: Ctx<'_>) -> Result<String, String> {
+    save_snapshot_as_local(&ctx.lyrics, &ctx.hub.current())
+}
+
 #[tauri::command]
 pub fn clear_lyrics_cache(ctx: Ctx<'_>) -> Result<(), String> {
     ctx.lyrics.clear_cache().map_err(err)
@@ -374,6 +388,33 @@ pub fn show_main(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn save_local_uses_snapshot_and_rejects_unsynced_or_idle() {
+        use crate::lyrics::{LrclibClient, LyricsService, LyricsStatus};
+        use crate::model::{LyricLine, LyricsResult, NowPlaying, Source, Track};
+        let d = tempfile::tempdir().unwrap();
+        let service = LyricsService::new(d.path().join("lyrics"), d.path().join("cache"), LrclibClient::new(url::Url::parse("http://127.0.0.1:9").unwrap()));
+        let mut snapshot = Snapshot {
+            now_playing: Some(NowPlaying { track: Track { artist: "Artist".into(), title: "Song".into(), ..Default::default() }, position_ms: 0, sampled_at: 0, is_playing: true, source: Source::System }),
+            ..Default::default()
+        };
+        for status in [
+            LyricsStatus::Loading, LyricsStatus::Error,
+            LyricsStatus::Ready(LyricsResult::PlainOnly("words".into())),
+            LyricsStatus::Ready(LyricsResult::Instrumental),
+            LyricsStatus::Ready(LyricsResult::NotFound),
+        ] {
+            snapshot.lyrics = status;
+            assert!(save_snapshot_as_local(&service, &snapshot).is_err());
+            assert!(!service.local_dir().exists());
+        }
+        snapshot.lyrics = LyricsStatus::Ready(LyricsResult::Synced(vec![LyricLine { time_ms: 0, text: "hi".into() }]));
+        let playing = snapshot.now_playing.take();
+        assert_eq!(save_snapshot_as_local(&service, &snapshot).unwrap_err(), "Nothing is playing.");
+        snapshot.now_playing = playing;
+        let path = save_snapshot_as_local(&service, &snapshot).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "[00:00.00]hi\n");
+    }
+
     #[test] fn forget_track_removes_both_adjustments_and_leaves_other_songs() {
         let mut settings = Settings {
             track_offsets_ms: HashMap::from([("a|b".into(), 100), ("c|d".into(), -200)]),

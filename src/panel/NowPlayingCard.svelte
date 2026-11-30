@@ -61,6 +61,32 @@
     }
   }
 
+  let saving = $state(false);
+  let saveError: string | null = $state(null);
+  let savedPath: string | null = $state(null);
+  let saveGeneration = 0;
+  $effect(() => {
+    trackKey;
+    saveGeneration += 1;
+    saveError = null;
+    savedPath = null;
+  });
+  async function saveLyrics() {
+    if (saving) return;
+    const requestedGeneration = saveGeneration;
+    saving = true;
+    saveError = null;
+    savedPath = null;
+    try {
+      const path = await api.saveLyricsAsLocal();
+      if (saveGeneration === requestedGeneration) savedPath = path;
+    } catch (e) {
+      if (saveGeneration === requestedGeneration) saveError = String(e);
+    } finally {
+      saving = false;
+    }
+  }
+
   const np = $derived(snapshot?.nowPlaying ?? null);
   const art = $derived(np?.track.artUrl ? (np.track.artUrl.startsWith("/") ? artBase + np.track.artUrl : np.track.artUrl) : null);
 
@@ -97,9 +123,14 @@
       {#if lyricsChip}
         <span class="chip {lyricsChip.tone}">{lyricsChip.label}</span>
         <button class="btn" disabled={reloading || snapshot?.lyrics.status === "loading"} onclick={reload}>Reload</button>
+        {#if snapshot?.lyrics.status === "ready" && snapshot.lyrics.result.kind === "synced"}
+          <button class="btn" disabled={saving} onclick={saveLyrics}>Save as .lrc</button>
+        {/if}
       {/if}
     </div>
     {#if np}
+      {#if savedPath}<p class="roman-hint" role="status">Saved to {savedPath}</p>{/if}
+      {#if saveError}<p class="roman-hint err" role="alert">{saveError}</p>{/if}
       {#if reloadError}<p class="roman-hint err">{reloadError}</p>{/if}
       <h1 class="title">{np.track.title}</h1>
       <p class="artist">{np.track.artist}{np.track.album ? ` · ${np.track.album}` : ""}</p>
