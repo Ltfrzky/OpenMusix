@@ -325,7 +325,7 @@ Audit of `feat/improvement-loop` @ `5f6e775` (2026-11-30), after Sprints 1–4. 
   - Cargo test: after a salvaged load the file is rewritten once, `.bak` holds the original bytes, and a second load needs no recovery (the I-7 pattern).
   - Cargo test: legacy migration still runs on salvaged hidden keys (`artist|song(tv size)` mixed with a bad element). Existing `settings` tests pass.
 
-### I-12 · Keep retrying lyrics after "Lyrics offline" instead of giving up — **RISKY** (races / async task lifetime)
+### I-12 · Done · Sprint 5 · Keep retrying lyrics after "Lyrics offline" instead of giving up — **RISKY** (races / async task lifetime)
 - **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** RISKY: a longer-lived background task guarded by the lookup generation
 - **Files:** `src-tauri/src/app.rs`
 - **Rationale:** `resolve_until` stops after the three delays in `RETRY_DELAYS` (5 + 15 + 45 s, `src-tauri/src/app.rs:86`) and returns `LyricsStatus::Error` (`lyrics/mod.rs:78`). The pipeline has already recorded the song as resolved (`app.rs:162`), and `needs_resolve` (`:90-102`) only fires on a new key or a duration change. So a song that starts while Wi-Fi is still coming up (the case the comment on `RETRY_DELAYS` describes), or while LRCLIB is down for a few minutes, stays on "Lyrics offline" until the user presses Reload or the song changes, even though the network came back a minute later.
