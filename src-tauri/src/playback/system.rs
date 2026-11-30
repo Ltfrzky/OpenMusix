@@ -53,15 +53,45 @@ pub fn now_unix_ms() -> i64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
+/// Only serve recognized raster formats; never echo a media source's claimed MIME type.
+fn image_mime(bytes: &[u8], _claimed: &str) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else if bytes.starts_with(b"BM") {
+        Some("image/bmp")
+    } else {
+        None
+    }
+}
+
 /// Wrap cover bytes for the hub, keyed by content hash. Empty or oversized images are dropped.
 pub fn art_from_bytes(bytes: Vec<u8>, mime: &str) -> Option<Art> {
     if bytes.is_empty() || bytes.len() > MAX_ART_BYTES {
         return None;
     }
+    let mime = image_mime(&bytes, mime)?.to_string();
     let h = Sha256::digest(&bytes);
     let key: String = h.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    let mime = if mime.trim().is_empty() { "image/png".to_string() } else { mime.to_string() };
     Some(Art { key, mime, bytes })
+}
+
+/// Stop at the first chunk that would exceed the cap, including when no length is known.
+async fn read_capped<B: AsRef<[u8]>, E>(mut next: impl AsyncFnMut() -> Result<Option<B>, E>) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = next().await.ok()? {
+        let chunk = chunk.as_ref();
+        if chunk.len() > MAX_ART_BYTES - bytes.len() {
+            return None;
+        }
+        bytes.extend_from_slice(chunk);
+    }
+    Some(bytes)
 }
 
 /// Download a cover image (blocking; call from a source thread, not the async runtime).
@@ -70,8 +100,8 @@ pub fn fetch_http_art(url: &str) -> Option<Art> {
     let url = url.to_string();
     tauri::async_runtime::block_on(async move {
         let client = reqwest::Client::builder().timeout(Duration::from_secs(5)).build().ok()?;
-        let resp = client.get(&url).send().await.ok()?.error_for_status().ok()?;
-        if resp.content_length().is_some_and(|n| n as usize > MAX_ART_BYTES) {
+        let mut resp = client.get(&url).send().await.ok()?.error_for_status().ok()?;
+        if resp.content_length().is_some_and(|n| n > MAX_ART_BYTES as u64) {
             return None;
         }
         let mime = resp
@@ -80,8 +110,8 @@ pub fn fetch_http_art(url: &str) -> Option<Art> {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("image/png")
             .to_string();
-        let bytes = resp.bytes().await.ok()?;
-        art_from_bytes(bytes.to_vec(), &mime)
+        let bytes = read_capped(async || resp.chunk().await).await?;
+        art_from_bytes(bytes, &mime)
     })
 }
 
@@ -126,16 +156,68 @@ mod tests {
         assert_eq!(pick_session(&s, None), Some(1));
     }
 
-    #[test] fn art_keys_by_content_and_defaults_mime() {
-        let a = art_from_bytes(vec![1, 2, 3], "").unwrap();
-        assert_eq!(a.mime, "image/png");
-        assert_eq!(a.key.len(), 16);
-        assert_eq!(art_from_bytes(vec![1, 2, 3], "image/jpeg").unwrap().key, a.key);
-        assert_ne!(art_from_bytes(vec![1, 2, 4], "").unwrap().key, a.key);
+    #[test] fn art_sniffs_supported_images_regardless_of_claim() {
+        for (bytes, expected) in [
+            (b"\x89PNG\r\n\x1a\n".as_slice(), "image/png"),
+            (b"\xff\xd8\xff".as_slice(), "image/jpeg"),
+            (b"GIF87a".as_slice(), "image/gif"),
+            (b"GIF89a".as_slice(), "image/gif"),
+            (b"RIFF\x04\x00\x00\x00WEBP".as_slice(), "image/webp"),
+            (b"BM".as_slice(), "image/bmp"),
+        ] {
+            for claimed in ["", "image/png", "text/html", "image/svg+xml", "image/jpeg; charset=utf-8"] {
+                assert_eq!(art_from_bytes(bytes.to_vec(), claimed).unwrap().mime, expected);
+            }
+        }
+    }
+    #[test] fn art_rejects_unrecognized_bytes() {
+        for bytes in [b"<html>art</html>".as_slice(), b"<svg xmlns='http://www.w3.org/2000/svg'/>".as_slice(), &[1, 2, 3], b"RIFF1234WAVE", b"GIF", b"\x89PNG"] {
+            assert!(art_from_bytes(bytes.to_vec(), "image/png").is_none());
+        }
+    }
+    #[test] fn art_keys_by_content() {
+        let bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        let a = art_from_bytes(bytes.clone(), "").unwrap();
+        assert_eq!(a.key, "4c4b6a3be1314ab8");
+        assert_eq!(art_from_bytes(bytes.clone(), "image/jpeg").unwrap().key, a.key);
+        let mut changed = bytes;
+        changed.push(0);
+        assert_ne!(art_from_bytes(changed, "").unwrap().key, a.key);
     }
     #[test] fn art_rejects_empty_and_oversized() {
         assert!(art_from_bytes(vec![], "image/png").is_none());
-        assert!(art_from_bytes(vec![0; MAX_ART_BYTES + 1], "image/png").is_none());
+        let mut bytes = vec![0; MAX_ART_BYTES];
+        bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        assert!(art_from_bytes(bytes.clone(), "image/png").is_some());
+        bytes.push(0);
+        assert!(art_from_bytes(bytes, "image/png").is_none());
+    }
+
+    #[tokio::test]
+    async fn read_capped_stops_after_first_chunk_over_limit() {
+        let chunk = vec![1; 1024 * 1024];
+        let mut reads = 0;
+        let result = read_capped(async || {
+            reads += 1;
+            Ok::<_, ()>((reads <= 12).then_some(chunk.as_slice()))
+        }).await;
+        assert!(result.is_none());
+        assert_eq!(reads, MAX_ART_BYTES / chunk.len() + 1);
+    }
+
+    #[tokio::test]
+    async fn read_capped_preserves_under_limit_and_exact_limit() {
+        for bytes in [b"small image".to_vec(), vec![1; MAX_ART_BYTES]] {
+            let mut chunks = bytes.chunks(1024 * 1024);
+            let result = read_capped(async || Ok::<_, ()>(chunks.next())).await;
+            assert_eq!(result.unwrap(), bytes);
+        }
+    }
+
+    #[tokio::test]
+    async fn read_capped_rejects_read_errors() {
+        let mut chunks = [Ok(Some(b"partial".as_slice())), Err(())].into_iter();
+        assert!(read_capped(async || chunks.next().unwrap()).await.is_none());
     }
 
     fn snap(title: &str, pos: u64, at: i64, playing: bool) -> SourceSnapshot {
@@ -171,9 +253,7 @@ mod tests {
 
     #[test] fn wait_returns_on_timeout_without_events() {
         let (_tx, rx) = std_mpsc::channel::<()>();
-        let t = std::time::Instant::now();
         assert_eq!(wait_for_wake(&rx, Duration::from_millis(40)), Wake::Rescan);
-        assert!(t.elapsed() < Duration::from_millis(500));
     }
     #[test] fn wait_returns_on_event() {
         let (tx, rx) = std_mpsc::channel::<()>();

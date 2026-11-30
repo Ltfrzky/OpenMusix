@@ -396,15 +396,16 @@ mod tests {
     async fn offline_lyrics_recover_without_playback_event() {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
         let server = MockServer::start().await;
-        Mock::given(path("/api/get")).respond_with(ResponseTemplate::new(503)).mount(&server).await;
+        Mock::given(path("/api/get")).respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1).expect(1).mount(&server).await;
+        Mock::given(path("/api/get")).respond_with(recovered_response())
+            .expect(1).mount(&server).await;
         let root = tempfile::tempdir().unwrap();
         let ctx = test_ctx(root.path(), &server.uri());
         let (tx, rx) = mpsc::channel(16);
         let pipeline = tokio::spawn(run_pipeline_with_delays(ctx.clone(), rx, &[], Duration::from_millis(60), 3));
         tx.send(PlaybackEvent::System(Some(song("Song")))).await.unwrap();
         wait_for(&ctx.hub, |s| s.lyrics == LyricsStatus::Error).await;
-        server.reset().await;
-        Mock::given(path("/api/get")).respond_with(recovered_response()).expect(1).mount(&server).await;
         wait_for(&ctx.hub, |s| matches!(s.lyrics, LyricsStatus::Ready(_))).await;
         assert!(matches!(ctx.hub.current().lyrics, LyricsStatus::Ready(crate::model::LyricsResult::Synced(_))));
         drop(tx);
@@ -443,18 +444,18 @@ mod tests {
     async fn stale_in_flight_recheck_cannot_replace_reloaded_lyrics() {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
         let server = MockServer::start().await;
-        Mock::given(path("/api/get")).respond_with(ResponseTemplate::new(503)).mount(&server).await;
+        Mock::given(path("/api/get")).respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1).expect(1).mount(&server).await;
+        Mock::given(path("/api/get")).respond_with(recovered_response().set_delay(Duration::from_millis(200)))
+            .expect(1).mount(&server).await;
         let root = tempfile::tempdir().unwrap();
         let ctx = test_ctx(root.path(), &server.uri());
         let (tx, rx) = mpsc::channel(16);
         let pipeline = tokio::spawn(run_pipeline_with_delays(ctx.clone(), rx, &[], Duration::from_millis(60), 3));
         tx.send(PlaybackEvent::System(Some(song("Song")))).await.unwrap();
         wait_for(&ctx.hub, |s| s.lyrics == LyricsStatus::Error).await;
-        server.reset().await;
-        Mock::given(path("/api/get")).respond_with(recovered_response().set_delay(Duration::from_millis(200)))
-            .expect(1).mount(&server).await;
         tokio::time::timeout(Duration::from_secs(3), async {
-            while server.received_requests().await.unwrap().is_empty() { tokio::task::yield_now().await; }
+            while server.received_requests().await.unwrap().len() < 2 { tokio::task::yield_now().await; }
         }).await.unwrap();
         std::fs::create_dir_all(root.path().join("lyrics")).unwrap();
         std::fs::write(root.path().join("lyrics/Artist - Song.lrc"), "[00:01.00]new local lyrics").unwrap();
@@ -466,7 +467,7 @@ mod tests {
         ])));
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(ctx.hub.current(), expected);
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
         drop(tx);
         pipeline.await.unwrap();
     }

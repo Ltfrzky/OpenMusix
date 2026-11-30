@@ -452,6 +452,126 @@ Audit of `feat/improvement-loop` @ `0eada32` (2026-11-30), after Sprints 1–5. 
 
 ---
 
+## Sprint 7
+
+Audit of `feat/improvement-loop-2` @ `ce6ccee` (2026-11-30), after Sprints 1–6. Focus: the Spotify poller's response handling, cover-art handling in the playback sources and the art route, LRCLIB artist matching, two panel components (`App.svelte` start-up, `SpotifySetup.svelte`), and the wall-clock-dependent tests. Every item is covered by `cargo test` or Vitest and needs no real player, OBS or network (LRCLIB and art servers are wiremock). The six items touch different files, so they can run in any order; non-risky items come first. **RISKY** items need the extra review pass. B-8 stays open (it needs a real player). Leftover nits checked and not planned: the salvage O(n²) cost (`settings.rs` `salvage_settings`) only runs on a corrupt file and only matters at thousands of saved songs, and a safe test would need a timing bound; the nested-bracket repair with leading stray closers (`normalize.rs` `repair_nested_bracket_key`) cannot occur because the old regex only left trailing closers; the lyrics error recheck does not re-broadcast an identical Error (`Hub::modify` skips unchanged snapshots, `hub.rs:75-81`). The flaky-test nit is real and is I-17.
+
+| ID | Title | Type | Pri | Effort | Risk | Files |
+|----|-------|------|-----|--------|------|-------|
+| B-19 | Connect Spotify can stay on "Waiting for browser…" forever | Bug | P1 | S | | `panel/SpotifySetup.svelte`, `panel/SpotifySetup.test.ts` |
+| B-20 | A short artist name matches any longer artist that contains it | Bug | P2 | S | | `lyrics/matching.rs` |
+| I-16 | A failed panel start-up shows "Loading…" forever | Improvement | P2 | S | | `panel/App.svelte`, `panel/App.test.ts` |
+| I-17 | Make wall-clock-dependent Rust tests deterministic | Improvement | P2 | S | | `app.rs`, `roman/packs.rs`, `playback/spotify.rs`, `playback/system.rs` (tests only) |
+| B-17 | An unreadable Spotify reply is treated as "nothing playing" | Bug | P1 | S | RISKY | `playback/spotify.rs` |
+| B-18 | Cover art is served with any claimed MIME type and downloaded without a size cap | Bug | P2 | M | RISKY | `playback/system.rs`, `server.rs` |
+
+### B-19 · Done · Sprint 7 · Connect Spotify can stay on "Waiting for browser…" forever
+- **Type:** Bug · **Priority:** P1 · **Effort:** S · **Risk:** not risky (panel state only; no backend change)
+- **Files:** `src/panel/SpotifySetup.svelte`, `src/panel/SpotifySetup.test.ts`
+- **Rationale:** `connect()` sets `waiting = true` after `spotify_connect` returns (`src/panel/SpotifySetup.svelte:43`), and the Connect button is `disabled={waiting}` (`:101`). The only thing that clears `waiting` is the `spotify-status` event (`:23`), which the backend emits only when the connected flag changes (`lib.rs:114-120` forwards `watch_connected`). A user who clicks Deny, closes the browser tab, or whose token exchange fails never produces that event: `SpotifyAuth::finish` returns an error page for `error=access_denied` and for a failed token request (`spotify_auth.rs:203-205`, `:235`) without changing `connected`. The button then stays disabled showing "Waiting for browser…" until the panel is restarted, and the hint keeps telling the user to approve in a tab that may be gone. The backend gives up on the login after 600 s (`spotify_auth.rs:211`), so the panel should too.
+- **Proposed change:** Keep one timer for the waiting state: after 10 minutes (the backend's own limit) set `waiting = false` and show "Spotify did not answer. Press Connect to try again." Add a "Cancel" button next to the waiting text that clears `waiting` and the timer immediately. Clear the timer when the status event arrives and on destroy. Also clear the `copied` timeout on destroy (`:63`). No change to the backend or to the connect flow.
+- **Acceptance criteria:**
+  - Vitest (fake timers, mocked `api.spotifyConnect`): after Connect with a valid 32-character id the button reads "Waiting for browser…" and is disabled; advancing 10 minutes re-enables "Connect" and shows the retry message; "Cancel" re-enables it at once without waiting.
+  - Vitest: firing the `spotify-status` callback while waiting clears the waiting state and the timer (no message after the 10 minutes elapse).
+  - Existing `SpotifySetup` tests pass.
+
+### B-20 · Done · Sprint 7 · A short artist name matches any longer artist that contains it
+- **Type:** Bug · **Priority:** P2 · **Effort:** S · **Risk:** not risky in the listed sense, but it changes which lyrics are accepted, so the guard tests below are the review focus
+- **Files:** `src-tauri/src/lyrics/matching.rs` (plus its test module)
+- **Rationale:** With a known duration the guard accepts a record when the title matches and `qa.contains(&ra) || ra.contains(&qa)` (`src-tauri/src/lyrics/matching.rs:60`). That is a plain substring test on the lower-cased artist strings, so playing "Heaven" by Sia accepts an "Asia" record of the same title within 3 s (`"asia".contains("sia")`), "Ra" matches "Sara", "Eve" matches "Steve Lacy", and so on. The intent (tests at `:121-123`) is a multi-artist record that includes the query artist, such as "Artist, Guest". Only different-name cases are tested today, never a name that is a substring of another.
+- **Proposed change:** Add a pure `artists_overlap(qa, ra) -> bool` that splits each key on the same separators `primary_artist` uses in `lrclib.rs` (`,`, `&`, `;`, ` x `, ` feat. `, plus ` and `) into names, trims them, and returns true when any query name equals any record name; as a fallback accept whole-word containment (`"the beatles"` vs `"beatles"`, matched on word boundaries, never inside a word). Keep the unknown-duration path (exact equality) unchanged. `passes_guard` calls the helper.
+- **Acceptance criteria:**
+  - Cargo tests: `Sia` vs `Asia`, `Ra` vs `Sara`, `Eve` vs `Steve Lacy` are rejected; `Artist` vs `Artist, Guest`, `Artist, Guest` vs `Artist`, `Simon & Garfunkel` vs `Simon`, `The Beatles` vs `Beatles` and `米津玄師` vs `米津玄師, Foo` are accepted; empty keys are still rejected.
+  - All existing `matching` and `lrclib` tests pass unchanged (including `search_artist_containment` and the primary-artist search tests).
+
+### I-16 · Done · Sprint 7 · A failed panel start-up shows "Loading…" forever
+- **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (panel start-up only)
+- **Files:** `src/panel/App.svelte`, `src/panel/App.test.ts`
+- **Rationale:** `onMount` fires three promises with no rejection handler: `api.getSettings().then(...)`, `snapOff.then(() => api.getSnapshot())...` and `serverOff.then(() => api.serverStatus())...` (`src/panel/App.svelte:33-35`). If `get_settings` rejects (IPC not ready, a command error), the page stays on `<p class="hint">Loading…</p>` (`:176`) forever with no message and no retry; the rejection is only an unhandled-promise warning in the console. `actionError` (`:16`, shown at `:173`) already exists for exactly this kind of failure but is not used here. A rejected snapshot or server-status read silently leaves the preview and the "Overlay offline" label stale.
+- **Proposed change:** Give each start-up read a `.catch` that sets `actionError` (for settings, the message "Could not load settings: …"), and when settings failed to load render a "Retry" button in place of "Loading…" that repeats the three reads and clears the error on success. Keep the listener-first ordering that avoids lost events (`:30-31`).
+- **Acceptance criteria:**
+  - Vitest (in the existing `App.test.ts` mock setup): with `getSettings` rejecting once, the panel shows an alert containing the error and a "Retry" button, not "Loading…"; clicking Retry with a succeeding mock shows the Live tab and clears the alert.
+  - Vitest: a rejecting `getSnapshot` or `serverStatus` shows the alert and does not stop settings from loading.
+  - All existing `App` tests (including the listener-before-read ordering test) pass.
+
+### I-17 · Done · Sprint 7 · Make wall-clock-dependent Rust tests deterministic
+- **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (test code only; no production change)
+- **Files:** `src-tauri/src/app.rs` (tests), `src-tauri/src/roman/packs.rs` (tests), `src-tauri/src/playback/spotify.rs` (tests), `src-tauri/src/playback/system.rs` (tests)
+- **Rationale:** Four test groups rely on real elapsed time and can fail on a loaded CI machine:
+  1. `offline_lyrics_recover_without_playback_event` and `stale_in_flight_recheck_cannot_replace_reloaded_lyrics` (`src-tauri/src/app.rs:403`, `:450`) recheck every 60 ms for 3 rounds, then call `server.reset()` and mount the recovery mock. If a recheck lands between `reset()` and the mount, wiremock answers 404 for both LRCLIB calls, the lookup returns `NotFound` (not an error), the loop stops, and the later `Synced` assertion fails; if the gap exceeds about 180 ms all rechecks are used up.
+  2. `second_install_is_busy`, `installing_state_is_listed` and `cancel_mid_download` (`src-tauri/src/roman/packs.rs:493-547`) serve the zip after a 300 ms delay and probe it after `sleep(50 ms)`; a slow start can finish or never begin the install before the probe.
+  3. `missing_credential_disconnects_instead_of_spinning` (`src-tauri/src/playback/spotify.rs:307`) sleeps 300 ms and then asserts the poller has already read the OS keychain and disconnected.
+  4. `wait_returns_on_timeout_without_events` asserts `elapsed < 500 ms` for a 40 ms wait (`src-tauri/src/playback/system.rs:176`).
+  The negative waits (`sleep(250/300 ms)` then "nothing changed") can only fail toward a false pass and are left alone.
+- **Proposed change:** (1) mount the recovery response from the start behind a first-call 503 (`up_to_n_times(1)` on the failing mock, then the success mock), so there is no reset gap; keep the short interval. (2) have the delayed server signal when the request arrived (a counter on `received_requests()` polled with a timeout, as `offline_rechecks_respect_cap` already does) instead of sleeping 50 ms. (3) poll `auth.is_connected()` every 10 ms with a 5 s timeout instead of one fixed sleep. (4) drop the upper-bound assertion (keep the `Rescan` result). Replace any fixed positive wait with "poll until true or time out".
+- **Acceptance criteria:**
+  - `cargo test --manifest-path src-tauri/Cargo.toml` passes, and the affected tests pass 50 times in a row (`cargo test <name> -- --test-threads=1` in a loop, or `--nocapture` repeated) with no failure.
+  - No remaining test asserts that a positive condition holds after a fixed sleep under 1 s; the changed tests still fail if the behaviour they cover is removed (recheck cap, cancel, busy, stale-recheck guard).
+  - No production code changes (`git diff` touches only `#[cfg(test)]` modules).
+
+### B-17 · Done · Sprint 7 · An unreadable Spotify reply is treated as "nothing playing" — **RISKY** (timing / source state)
+- **Type:** Bug · **Priority:** P1 · **Effort:** S · **Risk:** RISKY: changes what the poller publishes to the merge logic and the back-off it applies; a wrong rule could keep stale data or flicker the overlay
+- **Files:** `src-tauri/src/playback/spotify.rs`
+- **Rationale:** For a 200 reply `poll_once` reads the body with `resp.text().await.unwrap_or_default()` and always returns `Poll::Ok(parse_currently_playing(...))` (`src-tauri/src/playback/spotify.rs:102-104`). `parse_currently_playing` returns `None` both for a real "nothing / ad / episode" reply and for a body that is not JSON (`serde_json::from_str(body).ok()?`, `:50`; the `garbage_is_none` test at `:299` locks that in). So a body cut off mid-transfer, a captive-portal or proxy HTML page returned with status 200, or a body read error all count as a successful poll of "nothing playing": the poller publishes `Spotify(None)` (clearing the song and its Spotify timing), resets the staleness clock (`publish_success`, `:131-139`) and polls again in 2 s, instead of keeping the last good sample and backing off. This is the same class of outage I-14 handled for network errors, but through a path that looks like success. Separately, a `Retry-After` of any size is honoured in full and ignores wake-ups while rate limited (`:108-113`, `wait_for_next_poll` at `:190`): a bad header of `86400` stops Spotify polling for a day.
+- **Proposed change:** Make the reply classification a pure function `classify_reply(status, body: Result<String, _>, retry_after: Option<&str>, sampled_at) -> Poll` (or equivalent) with three outcomes for a 200: valid JSON that is not a track (ad, episode, `item: null`) stays `Poll::Ok(None)`; a body that fails to read or fails to parse as JSON becomes `Poll::Failed` (the existing 10 s back-off, no publish, no reset of the staleness clock, so the 45 s expiry from I-14 still applies); a valid track is `Poll::Ok(Some(..))`. A 204 stays `Poll::Ok(None)`. Cap the parsed `Retry-After` at 120 s (keep the 30 s default and the existing minimum of 1 s). `parse_currently_playing` keeps its signature for existing callers and tests.
+- **Acceptance criteria:**
+  - Cargo tests on the classifier: 200 with `{oops`, with an empty string and with `<html>` gives `Failed`; 200 with an ad or `item: null` JSON gives `Ok(None)`; 200 with the sample track gives `Ok(Some)`; 204 gives `Ok(None)`; `Retry-After: 5` gives 5, `86400` gives 120, `abc` or missing gives 30; a body-read error gives `Failed`.
+  - Cargo test next to the existing `publish_poll` tests: a `Failed` classification does not publish and does not update `last_success`, so a playing sample followed by repeated unreadable replies expires after `STALE_AFTER` exactly as in the I-14 test.
+  - Existing Spotify, merger and I-14 tests pass unchanged.
+
+### B-18 · Done · Sprint 7 · Cover art is served with any claimed MIME type and downloaded without a size cap — **RISKY** (HTTP route / security)
+- **Type:** Bug · **Priority:** P2 · **Effort:** M · **Risk:** RISKY: changes what the local HTTP server sends and what the media sources accept; a wrong allow-list would blank covers, a missing one leaves script-capable content on the overlay origin
+- **Files:** `src-tauri/src/playback/system.rs`, `src-tauri/src/server.rs`
+- **Rationale:** Cover images come from outside the app: a browser tab's media-session artwork on Windows, an MPRIS `mpris:artUrl` (file or http), the macOS adapter, or a Spotify CDN URL. `art_from_bytes` keeps whatever MIME string it is given, defaulting to `image/png` only when empty (`src-tauri/src/playback/system.rs:57-65`), and `fetch_http_art` passes the remote `Content-Type` through (`:76-83`). The route then replies with that string verbatim and no `X-Content-Type-Options` (`src-tauri/src/server.rs:112-120`). A page that publishes artwork served as `text/html` or `image/svg+xml` becomes an HTML or SVG document at `http://127.0.0.1:<port>/art/<key>`, the same origin as the overlay and its WebSocket, if anyone opens that URL (the key is a content hash shown in the overlay's `<img src>`). Separately `fetch_http_art` checks `content_length` only when the server sends one (`system.rs:74`), then `resp.bytes()` buffers the whole body (`:83`) before `art_from_bytes` rejects anything over 8 MB, so a chunked response can use unbounded memory. Nothing tests either path.
+- **Proposed change:** In `system.rs` add `image_mime(bytes, claimed) -> Option<&'static str>`: sniff the leading bytes for PNG, JPEG, GIF, WebP and BMP and return that type; if the bytes are none of those, reject the art (`art_from_bytes` returns `None`; SVG is not accepted). The claimed MIME is only a hint and is never echoed. In `fetch_http_art`, read the body chunk by chunk (`resp.chunk()`) and stop with `None` once the total passes `MAX_ART_BYTES`, extracted as `read_capped` so it can be tested without a network. In `server.rs`, add `X-Content-Type-Options: nosniff` to the art response. No change to the key format or the `/art/{key}` route shape.
+- **Acceptance criteria:**
+  - Cargo tests: PNG, JPEG, GIF, WebP and BMP magic bytes give the matching type whatever MIME was claimed; `<html>…</html>`, `<svg …>` and random bytes with a claimed `image/png` give `None`; the art key for identical bytes is unchanged; the 8 MB limit still holds.
+  - Cargo test on `read_capped` with a chunk stream that exceeds the cap without a length hint: returns `None` after reading no more than the cap plus one chunk; a stream under the cap returns all bytes.
+  - Router test in the existing `server` style: after `hub.set_art` with a PNG, `/art/{key}` returns `image/png` and `x-content-type-options: nosniff`; unknown keys still return 404.
+  - Existing `system`, `server` and Linux/macOS parser tests pass.
+
+## Feature backlog (unscheduled)
+
+Added 2026-11-30 after a review of similar projects (obs-spotify-lyrics, LyricDisplay, lyrsync, OSD Lyrics, Chorus). These items are not yet assigned to a sprint, so they have no Files column yet. Each needs a short design pass before it is split into sprint-sized work.
+
+| ID | Title | Type | Pri | Effort | Risk |
+|----|-------|------|-----|--------|------|
+| F-8 | Custom CSS for the overlay | Feature | P2 | M | RISKY |
+| F-9 | Public, documented WebSocket API | Feature | P2 | L | RISKY |
+| F-10 | Word-level karaoke highlighting | Feature | P2 | L | |
+
+### F-8 · Custom CSS for the overlay — **RISKY** (user content injected into the overlay)
+- **Type:** Feature · **Priority:** P2 · **Effort:** M · **Risk:** RISKY: user-supplied text reaches the overlay page
+- **Seen in:** obs-spotify-lyrics: a "Simple" variables view plus a "Custom CSS" view with a live preview.
+- **Rationale:** The StyleEditor offers fixed fields (`Style` in `src-tauri/src/settings.rs`: font, size, three colours, effect, align, line count, art, background). Streamers who want their own animations, shadows, spacing or brand fonts can't get them. OBS's per-source "Custom CSS" box works only in OBS. TikTok LIVE Studio's Link source and the floating window have no such box, and the CSS is lost when the source is recreated.
+- **Proposed change:** Add `customCss: string` per layout (`styles.focus` / `styles.widget`) with a size cap of about 32 KB, salvaged like the other style fields (I-10). The overlay injects it as the `textContent` of one `<style>` element after the built-in styles, never via `innerHTML`. Treat the overlay's class names and CSS variables (`.om-root`, `.om-line`, the active line, the romanization row, the `styleVars.ts` variables) as a stable public contract and list them in the README. In the panel, add a CSS text area under the StyleEditor, applied live to the Monitor preview, with a Reset button.
+- **Open questions:** Should `@import` and remote `url()` be allowed? They are harmless locally, but they leak the viewer's IP to the remote host and fail offline. Is there one CSS per layout, or one shared?
+- **Acceptance criteria:**
+  - Vitest: CSS in the setting appears in a `<style>` element of the overlay; text containing `</style><script>` stays inert text; an empty setting adds nothing; changing it live updates the page without a reload.
+  - Cargo tests: default is empty; round trip; an oversized value is truncated or rejected and the other style fields survive (the I-10 pattern).
+  - README: a "Custom CSS" section listing the stable class names and variables, with one example.
+
+### F-9 · Public, documented WebSocket API — **RISKY** (HTTP / WebSocket surface)
+- **Type:** Feature · **Priority:** P2 · **Effort:** L · **Risk:** RISKY: a new compatibility promise and a wider local network surface
+- **Seen in:** obs-spotify-lyrics (`WebSocket.md`), LyricDisplay (AsyncAPI spec).
+- **Rationale:** `/ws` (`src-tauri/src/server.rs:193`) pushes the full internal `Snapshot` as `{type:"snapshot", data}` on every change. Non-browser clients (no `Origin`) can already connect (`origin_allowed`, `server.rs:80`), but the format is undocumented, carries internal fields (styles, romanization, offsets), and can change at any time. Browser pages from other origins, such as a streamer's own overlay HTML or a Stream Deck or Streamer.bot web widget, are rejected. Tool builders are left with polling `/nowplaying.txt` and `/currentline.txt`, which lag behind line changes.
+- **Proposed change:** A separate versioned endpoint, e.g. `/api/v1/ws`, leaving `/ws` internal. It sends small typed events with the user's offsets already applied: `hello {version}`, `track {title, artist, album, durationMs, artUrl}`, `playback {isPlaying, positionMs, sampledAt}`, `lyrics {kind, lines[{timeMs, text}]}`, `line {index, text, startMs, endMs}`, and `idle`. Document it in `docs/websocket-api.md` (or an AsyncAPI file). Browser origins are allowed only when the user adds them in Settings, or with a per-install token in the URL that is shown in the panel and can be regenerated. Clients without an origin keep working as they do today. The API is read-only; any control messages are a later, separate item.
+- **Open questions:** Allow origins by list or by token (or both)? Should the server compute the `line` event, which needs a server-side clock, or only send timing so clients compute it?
+- **Acceptance criteria:**
+  - Cargo router tests: a client without an origin receives `hello`, then `track`, `playback` and `lyrics`; a foreign origin is rejected without the token and accepted with it; a wrong token gets 403; `/ws` behaviour is unchanged (existing origin tests pass).
+  - Cargo tests on event building: offsets are applied to `line` and `lyrics` timings; a hidden-lyrics song sends `lyrics {kind:"hidden"}` and no `line` events; idle sends `idle`.
+  - The doc file matches the serialized types (a test that serializes one of each event and compares it with the documented examples).
+
+### F-10 · Word-level karaoke highlighting
+- **Type:** Feature · **Priority:** P2 · **Effort:** L · **Risk:** not risky (rendering plus parsing; line-level behaviour stays the default)
+- **Seen in:** lyrsync (Enhanced LRC word timers), OSD Lyrics (karaoke-style fill).
+- **Rationale:** The overlay highlights whole lines. Karaoke streams want the sung word, or a left-to-right fill, to move with the vocal. Today `parse_lrc` (`src-tauri/src/lrc.rs`) removes Enhanced LRC word stamps (`WORD_STAMPS`, added in I-5), so word timing in local files is thrown away. **Data limit:** LRCLIB serves line-level LRC only, so word timing will come from local `.lrc` files (and any future source that offers it). For other songs this has to fall back cleanly, or use an optional estimated fill that spreads each line evenly over its duration.
+- **Proposed change:** Extend `LyricLine` with optional `words: Vec<{ timeMs, text }>` (skipped in JSON when empty). `parse_lrc` keeps the `<mm:ss.xx>` stamps as words instead of dropping them; `text` stays the joined plain text, so `/currentline.txt`, romanization and export keep working. In the overlay, the active line renders word spans with a `--word-progress` variable (0–1) driven by the existing playback clock, and the highlight colour fills them in. Add a style setting `karaoke: off | words | estimated`, defaulting to `off`. F-6 export writes the word stamps back.
+- **Acceptance criteria:**
+  - Cargo tests: `[00:12.00]<00:12.00>Hel<00:12.40>lo` gives a line with text `Hello` and two words at 12000 and 12400 ms; a line without word stamps has no words; existing `lrc` tests pass; the offset tag shifts word times too; export round-trips word stamps.
+  - Vitest with a fake clock: at 12.2 s the first word is active and the second isn't; `estimated` mode on a line without words fills it in proportion to time; `off` renders exactly as today.
+  - Romanization "below" still aligns line by line (word spans affect only the original text row).
+
 ### Notes for the engineer
 - Run `npm test` and `cargo test --manifest-path src-tauri/Cargo.toml`. `server::tests::overlay_served` needs `npm run build` first.
 - B-1 and B-2 should ship together: each is needed for the TikTok port-80 path to work.

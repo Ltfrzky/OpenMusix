@@ -98,21 +98,32 @@ async fn poll_once(http: &reqwest::Client, token: &str) -> Poll {
     };
     let sampled_at = (t0 + now_unix_ms()) / 2;
     let status = resp.status().as_u16();
+    let retry_after = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let body = if status == 200 { resp.text().await } else { Ok(String::new()) };
+    classify_reply(status, body, retry_after.as_deref(), sampled_at)
+}
+
+/// Unreadable replies are outages, not successful samples of empty playback.
+fn classify_reply<E>(
+    status: u16,
+    body: Result<String, E>,
+    retry_after: Option<&str>,
+    sampled_at: i64,
+) -> Poll {
     match status {
-        200 | 204 => {
-            let body = resp.text().await.unwrap_or_default();
-            Poll::Ok(parse_currently_playing(status, &body, sampled_at))
-        }
+        200 => match body {
+            Ok(body) if serde_json::from_str::<serde_json::Value>(&body).is_ok() => {
+                Poll::Ok(parse_currently_playing(status, &body, sampled_at))
+            }
+            _ => Poll::Failed,
+        },
+        204 => Poll::Ok(None),
         401 => Poll::Unauthorized,
-        429 => {
-            let s = resp
-                .headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(30);
-            Poll::RateLimited(s)
-        }
+        429 => Poll::RateLimited(retry_after.and_then(|v| v.parse::<u64>().ok()).unwrap_or(30).clamp(1, 120)),
         _ => Poll::Failed,
     }
 }
@@ -282,6 +293,69 @@ mod tests {
       "item":{"type":"track","name":"Song","duration_ms":200000,"artists":[{"name":"A"},{"name":"B"}],
       "album":{"name":"Album","images":[{"url":"https://i.scdn.co/big","width":640},{"url":"https://i.scdn.co/small","width":64}]}}}"#;
 
+    #[test]
+    fn unreadable_replies_fail() {
+        for body in ["{oops", "", "<html>"] {
+            assert!(matches!(classify_reply(200, Ok::<_, ()>(body.into()), None, 5000), Poll::Failed), "{body:?}");
+        }
+        assert!(matches!(classify_reply(200, Err::<String, _>("body read failed"), None, 5000), Poll::Failed));
+    }
+
+    #[test]
+    fn readable_replies_preserve_playback_semantics() {
+        for body in [
+            r#"{"currently_playing_type":"ad","item":null,"is_playing":true}"#,
+            r#"{"currently_playing_type":"episode","item":{"type":"episode","name":"x"},"is_playing":true}"#,
+            r#"{"item":null}"#,
+        ] {
+            assert!(matches!(classify_reply(200, Ok::<_, ()>(body.into()), None, 5000), Poll::Ok(None)));
+        }
+        let Poll::Ok(Some(snap)) = classify_reply(200, Ok::<_, ()>(TRACK.into()), None, 5000) else {
+            panic!("a valid track must produce a sample");
+        };
+        assert_eq!(snap, parse_currently_playing(200, TRACK, 5000).unwrap());
+        assert!(matches!(classify_reply(204, Err::<String, _>(()), None, 5000), Poll::Ok(None)));
+        assert!(matches!(classify_reply(401, Ok::<_, ()>(String::new()), None, 0), Poll::Unauthorized));
+        assert!(matches!(classify_reply(500, Ok::<_, ()>(TRACK.into()), None, 0), Poll::Failed));
+    }
+
+    #[test]
+    fn retry_after_is_bounded_and_defaults_to_thirty_seconds() {
+        for (header, expected) in [(Some("5"), 5), (Some("86400"), 120), (Some("abc"), 30), (None, 30), (Some("0"), 1)] {
+            assert!(matches!(classify_reply(429, Ok::<_, ()>(String::new()), header, 0), Poll::RateLimited(s) if s == expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn unreadable_replies_preserve_sample_and_success_time_until_expiry() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut last = None;
+        let mut success = None;
+        let start = Instant::now();
+        let first = parse_currently_playing(200, TRACK, 5000);
+        assert!(publish_success(&mut last, &mut success, first.clone(), start, &tx).await);
+        rx.try_recv().unwrap();
+        for (n, body) in ["{oops", "", "<html>"].into_iter().enumerate() {
+            let now = start + Duration::from_secs((n as u64 + 1) * 10);
+            // Apply the same success-only publication rule as run_poller.
+            if let Poll::Ok(snap) = classify_reply(200, Ok::<_, ()>(body.into()), None, 5000) {
+                assert!(publish_success(&mut last, &mut success, snap, now, &tx).await);
+            }
+            assert_eq!(last, Some(first.clone()));
+            assert_eq!(success, Some(start));
+            assert!(expire_stale(&mut last, success, now, &tx).await);
+            assert!(rx.try_recv().is_err());
+        }
+        assert!(expire_stale(&mut last, success, start + STALE_AFTER, &tx).await);
+        assert!(rx.try_recv().is_err());
+        let expired = start + STALE_AFTER + Duration::from_nanos(1);
+        assert!(expire_stale(&mut last, success, expired, &tx).await);
+        assert_eq!(rx.try_recv().unwrap(), PlaybackEvent::Spotify(None));
+        assert_eq!(success, Some(start));
+        assert!(expire_stale(&mut last, success, expired + STALE_AFTER, &tx).await);
+        assert!(rx.try_recv().is_err());
+    }
+
     #[test] fn parses_track() {
         let s = parse_currently_playing(200, TRACK, 5000).unwrap();
         assert_eq!(s.track.title, "Song");
@@ -304,8 +378,11 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::channel(4);
         let (_used_tx, used_rx) = tokio::sync::watch::channel(false);
         let task = tokio::spawn(run_poller(auth.clone(), || Some("cid".to_string()), tx, used_rx, std::sync::Arc::new(tokio::sync::Notify::new())));
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(!auth.is_connected(), "a missing refresh token must disconnect");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while auth.is_connected() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.expect("a missing refresh token must disconnect");
         task.abort();
     }
     #[tokio::test(start_paused = true)]
