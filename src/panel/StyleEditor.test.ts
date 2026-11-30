@@ -7,6 +7,16 @@ import StyleEditor, { alphaOf, toHex, withAlpha } from "./StyleEditor.svelte";
 vi.mock("./api", () => ({ api: { systemFonts: async () => [] } }));
 afterEach(cleanup);
 
+test.each(["focus", "widget"] as const)("applying a preset preserves custom CSS for %s", async (mode) => {
+  const onChange = vi.fn();
+  const customCss = '.om-line { letter-spacing: .1em }';
+  const view = render(StyleEditor, {
+    mode, liveMode: "focus", style: { ...PRESETS.spotlight, customCss }, onModeChange: () => {}, onChange,
+  });
+  await fireEvent.click(view.getByRole("button", { name: /Glass card/ }));
+  expect(onChange).toHaveBeenCalledExactlyOnceWith({ ...PRESETS.glass, customCss });
+});
+
 test.each(["focus", "widget"] as const)("custom CSS edits and resets selected %s layout and reports drops", async (mode) => {
   const onChange = vi.fn();
   const props = { mode, liveMode: "focus" as const, style: { ...PRESETS.spotlight }, onModeChange: () => {}, onChange };
@@ -15,7 +25,7 @@ test.each(["focus", "widget"] as const)("custom CSS edits and resets selected %s
   await fireEvent.input(view.getByLabelText("Custom CSS"), { target: { value: css } });
   expect(onChange).toHaveBeenLastCalledWith({ ...props.style, preset: "custom", customCss: css });
   await view.rerender({ ...props, style: { ...props.style, customCss: css } });
-  expect(view.container.querySelector('[role="status"]')?.textContent).toBe("Dropped 1 @import rule(s) and 1 remote url() value(s).");
+  expect(view.container.querySelector('[role="status"]')?.textContent).toBe("Dropped 1 @import rule(s) and 1 disallowed resource value(s).");
   await fireEvent.click(view.getByRole("button", { name: "Reset CSS" }));
   expect(onChange).toHaveBeenLastCalledWith({ ...props.style, preset: "custom", customCss: "" });
   await view.rerender(props);

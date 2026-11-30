@@ -51,14 +51,17 @@ If LIVE Studio still calls the link invalid, set the port to **80** in Settings.
 In Live, choose the Focus or Widget style tab, then edit **Custom CSS** below the style controls.
 Each layout saves its own CSS (`styles.focus.customCss` / `styles.widget.customCss`), up to 32 KB of UTF-8 text.
 Changes reach the Monitor preview, browser overlay and floating window live, without reloading.
-**Reset CSS** clears only the selected layout's CSS. Selecting a built-in preset resets that layout's CSS too.
+**Reset CSS** clears only the selected layout's CSS. Selecting a built-in preset preserves that layout's CSS.
 
-All `@import` rules and remote `url()` values (`http:`, `https:` and `//host`) are dropped before applying CSS;
-the editor reports the number dropped. This includes escaped names and mixed case.
+All `@import` rules and disallowed resources in `url()`, `image-set()`, `-webkit-image-set()` and `src()` are dropped
+before applying CSS; the editor reports the number dropped. Only `data:`, fragments and same-origin relative paths
+are allowed. External schemes and network authorities, including backslash variants, are blocked.
+This includes escaped names, comments and mixed case.
 `data:` URLs, relative URLs, fragment references and local fonts such as `local("My Font")` are kept.
 Local URLs resolve relative to the page, so prefer bundled or installed fonts for the same result in every source.
 CSS is assigned only as a style element's text, so HTML pasted here stays text.
-Use selectors rooted at `.om-root`: Monitor shares the control panel document.
+Use selectors rooted at `.om-root`. Monitor isolates the preview in a shadow root so custom selectors cannot reach panel controls.
+The served overlay also restricts resource loading to its own origin (plus inline data images/fonts) with Content-Security-Policy.
 
 These classes are a stable public contract in both layouts (generated `svelte-*` classes are private):
 

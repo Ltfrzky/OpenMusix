@@ -50,3 +50,47 @@ test("dropped rules cannot join surrounding text into a remote URL", () => {
   expect(result.css).toBe('.x { background: u rl(https://host/x) }');
   expect(result.imports).toBe(1);
 });
+
+test.each([
+  'image-set("https://evil.example/a.png" 1x)',
+  "-webkit-image-set('//evil/a.png' 1x)",
+  String.raw`\69mage-set("https://evil.example/a.png" 1x)`,
+  'src("https://evil.example/font.woff2")',
+  String.raw`\73rc('//evil/a.png')`,
+])("drops and counts remote strings in image functions: %s", (value) => {
+  const result = sanitizeCustomCss(`.om-root{background:${value}}`);
+  expect(result.urls).toBe(1);
+  expect(result.css).not.toContain("evil");
+});
+
+test("checks nested image functions and every candidate, retaining local strings and type descriptors", () => {
+  const result = sanitizeCustomCss('.x { background: image-set("https://evil/a" 1x, image-set("//evil/b" 2x, url(https://evil/c) 3x), src("https://evil/d"), "data:image/png;base64,AAAA" 4x, "local.png" type("image/png")) }');
+  expect(result.urls).toBe(4);
+  expect(result.css).not.toContain("evil");
+  expect(result.css).toContain('"data:image/png;base64,AAAA"');
+  expect(result.css).toContain('"local.png" type("image/png")');
+});
+
+test.each([
+  String.raw`url("/\\host/a.png")`, String.raw`url(\\host/a.png)`, String.raw`url(\\\\host/a.png)`,
+  String.raw`url("/\host/a.png")`,
+  String.raw`url("\2f\5c host/a.png")`,
+  'url(ftp://evil/a)', 'url(blob:https://evil/id)', 'url(javascript:alert)',
+  'url(file:///tmp/image.png)', 'url(custom:resource)',
+])("rejects backslash authorities and non-data schemes: %s", (value) => {
+  expect(sanitizeCustomCss(`.x{background:${value}}`)).toEqual({ css: '.x{background: }', imports: 0, urls: 1 });
+});
+
+test.each(['image-set', '-webkit-image-set', 'src', String.raw`im/**/age-\73 et`])("image resource allow-list also applies to strings in %s", (name) => {
+  const result = sanitizeCustomCss(`.x{background:${name}("/\\\\host/a" 1x, "file:///tmp/a" 2x, "data:image/png;base64,AAAA" 3x, "#mask" 4x)}`);
+  expect(result.urls).toBe(2);
+  expect(result.css).not.toContain("host/a");
+  expect(result.css).not.toContain("file:");
+  expect(result.css).toContain('"data:image/png;base64,AAAA"');
+  expect(result.css).toContain('"#mask"');
+});
+
+test.each(['data:image/png;base64,AAAA', '#mask', '/art/key', './local.png', '../font.woff2', 'font.woff2', String.raw`folder\\image.png`])("keeps allowed resource reference %s", (value) => {
+  const css = `.x{background:url("${value}")}`;
+  expect(sanitizeCustomCss(css)).toEqual({ css, imports: 0, urls: 0 });
+});

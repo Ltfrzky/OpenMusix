@@ -91,22 +91,34 @@ async fn guard_host(State(st): State<AppState>, req: axum::extract::Request, nex
     next.run(req).await
 }
 
-fn embedded(path: &str) -> Response {
+/// `authority` is the Host validated by guard_host, including the serving port.
+/// Spotify cover art is a remote `i.scdn.co` URL passed through unchanged, so it is the
+/// only remote image origin allowed.
+fn overlay_csp(authority: &str) -> String {
+    format!("default-src 'self'; img-src 'self' data: https://i.scdn.co; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws://{authority}; base-uri 'none'; object-src 'none'")
+}
+
+fn embedded(path: &str, authority: &str) -> Response {
     match Assets::get(path) {
         Some(f) => {
             let mime = mime_guess::from_path(path).first_or_octet_stream();
-            ([(header::CONTENT_TYPE, mime.as_ref().to_string())], f.data.into_owned()).into_response()
+            let mut response = ([(header::CONTENT_TYPE, mime.as_ref().to_string())], f.data.into_owned()).into_response();
+            if mime == mime_guess::mime::TEXT_HTML {
+                response.headers_mut().insert(header::CONTENT_SECURITY_POLICY,
+                    overlay_csp(authority).parse().expect("validated serving authority"));
+            }
+            response
         }
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
-async fn overlay() -> Response {
-    embedded("overlay.html")
+async fn overlay(headers: axum::http::HeaderMap) -> Response {
+    embedded("overlay.html", headers[header::HOST].to_str().expect("validated host"))
 }
 
-async fn asset(Path(p): Path<String>) -> Response {
-    embedded(&format!("assets/{p}"))
+async fn asset(Path(p): Path<String>, headers: axum::http::HeaderMap) -> Response {
+    embedded(&format!("assets/{p}"), headers[header::HOST].to_str().expect("validated host"))
 }
 
 async fn art(State(st): State<AppState>, Path(key): Path<String>) -> Response {
@@ -363,6 +375,60 @@ mod tests {
         let r = reqwest::get(format!("http://127.0.0.1:{port}/overlay")).await.unwrap();
         assert_eq!(r.status(), 200);
         assert!(r.text().await.unwrap().contains("<div id=\"app\""));
+    }
+
+    #[tokio::test]
+    async fn overlay_csp_restricts_resources_and_websocket_to_serving_host() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let (hub, port, _sd) = boot().await;
+        let client = reqwest::Client::new();
+        let art = crate::playback::system::art_from_bytes(b"\x89PNG\r\n\x1a\n".to_vec(), "image/png").unwrap();
+        let art_path = format!("/art/{}", art.key);
+        hub.set_art(Some(art));
+        let font = Assets::iter().find(|path| path.ends_with(".woff2")).unwrap();
+        let scripts = regex::Regex::new(r"(?s)<script\b([^>]*)>(.*?)</script>").unwrap();
+        let src = regex::Regex::new(r#"\bsrc="(/assets/[^" ]+)""#).unwrap();
+        let css = regex::Regex::new(r#"href="(/assets/[^" ]+\.css)""#).unwrap();
+        for name in ["127.0.0.1", "localhost", LOOPBACK_DOMAIN] {
+            let authority = format!("{name}:{port}");
+            let response = client.get(format!("http://127.0.0.1:{port}/overlay"))
+                .header(header::HOST, &authority).send().await.unwrap();
+            assert_eq!(response.status(), 200);
+            let expected = format!("default-src 'self'; img-src 'self' data: https://i.scdn.co; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws://{authority}; base-uri 'none'; object-src 'none'");
+            assert_eq!(response.headers()[header::CONTENT_SECURITY_POLICY], expected);
+            let html = response.text().await.unwrap();
+            let tags: Vec<_> = scripts.captures_iter(&html).collect();
+            assert!(!tags.is_empty());
+            for script in tags {
+                assert!(script[2].trim().is_empty(), "CSP forbids inline scripts");
+                let captures = src.captures(&script[1]).expect("same-origin external script");
+                let path = &captures[1];
+                let response = client.get(format!("http://127.0.0.1:{port}{path}"))
+                    .header(header::HOST, &authority).send().await.unwrap();
+                assert_eq!(response.status(), 200);
+            }
+            assert!(css.is_match(&html));
+            for path in css.captures_iter(&html).map(|cap| cap[1].to_string())
+                .chain([format!("/{font}"), art_path.clone()]) {
+                let response = client.get(format!("http://127.0.0.1:{port}{path}"))
+                    .header(header::HOST, &authority).send().await.unwrap();
+                assert_eq!(response.status(), 200, "same-origin asset: {path}");
+            }
+            let mut request = format!("ws://127.0.0.1:{port}/ws").into_client_request().unwrap();
+            request.headers_mut().insert(header::HOST, authority.parse().unwrap());
+            request.headers_mut().insert(header::ORIGIN, format!("http://{authority}").parse().unwrap());
+            let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+            assert_eq!(next_json(&mut socket).await["type"], "snapshot");
+        }
+    }
+
+    #[test]
+    fn overlay_csp_supports_bare_port_80_authorities_and_embedded_html() {
+        for authority in own_authorities(80) {
+            let response = embedded("overlay.html", &authority);
+            assert_eq!(response.headers()[header::CONTENT_SECURITY_POLICY], overlay_csp(&authority));
+            assert!(overlay_csp(&authority).contains(&format!("connect-src 'self' ws://{authority};")));
+        }
     }
 
     async fn ws_with_origin(port: u16, origin: &str) -> bool {

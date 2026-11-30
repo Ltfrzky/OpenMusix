@@ -24,22 +24,54 @@ test.each([false, true])("custom CSS is inert, filtered and updated live (monito
   const view = monitor
     ? render(Monitor, { snapshot, mode: "focus", artBase: "" })
     : render(Overlay, { snapshot });
-  const element = view.container.querySelector(".om-root style")!;
+  const scope = monitor ? view.container.querySelector(".source")!.shadowRoot! : view.container;
+  const element = scope.querySelector(".om-root style")!;
   expect(element.textContent).toBe('.om-line { color: red }');
   const malicious = '</style><script>window.pwned = true</script>';
   snapshot = { ...snapshot, styles: { ...snapshot.styles, focus: { ...snapshot.styles.focus, customCss: malicious } } };
   await view.rerender({ snapshot: { ...snapshot } });
-  expect(view.container.querySelector(".om-root style")).toBe(element);
+  expect(scope.querySelector(".om-root style")).toBe(element);
   expect(element.textContent).toBe(malicious);
-  expect(view.container.querySelector("script")).toBeNull();
+  expect(scope.querySelector("script")).toBeNull();
   snapshot = { ...snapshot, styles: { ...snapshot.styles, focus: { ...snapshot.styles.focus, customCss: '@import "remote.css"; .om-line { background: url(HTTPS://host/x) }' } } };
   await view.rerender({ snapshot: { ...snapshot } });
   expect(element.textContent).toBe('  .om-line { background:   }');
   snapshot = { ...snapshot, styles: { ...snapshot.styles, focus: { ...snapshot.styles.focus, customCss: "" } } };
   await view.rerender({ snapshot: { ...snapshot } });
-  expect(view.container.querySelector(".om-root style")).toBeNull();
+  expect(scope.querySelector(".om-root style")).toBeNull();
   view.unmount();
   expect(element.isConnected).toBe(false);
+});
+
+test("preview CSS cannot hide panel buttons and keeps built-in styles and font links", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const builtin = document.createElement("style");
+  builtin.textContent = '.om-line { font-size: 44px; font-family: "Outfit Variable" }';
+  const fonts = document.createElement("link");
+  fonts.rel = "stylesheet";
+  fonts.href = "/assets/fonts.css";
+  document.head.append(builtin, fonts);
+  const button = document.createElement("button");
+  button.textContent = "Reset CSS";
+  document.body.append(button);
+  try {
+    const snapshot = snap(synced, { styles: {
+      focus: { ...PRESETS.spotlight, customCss: 'button{display:none!important}' }, widget: PRESETS.glass,
+    } });
+    const view = render(Monitor, { snapshot, mode: "focus", artBase: "" });
+    const root = view.container.querySelector(".source")!.shadowRoot!;
+    expect(root.querySelector(".om-root style")?.textContent).toBe('button{display:none!important}');
+    expect(root.querySelector(".om-focus .om-line")).not.toBeNull();
+    expect(root.querySelector('link[rel="stylesheet"]')?.getAttribute("href")).toBe("/assets/fonts.css");
+    expect([...root.querySelectorAll("style")].some((style) => style.textContent === builtin.textContent)).toBe(true);
+    expect(view.container.querySelector(".om-root style")).toBeNull();
+    expect(getComputedStyle(button).display).not.toBe("none");
+    expect([...document.styleSheets].some((sheet) => [...sheet.cssRules].some((rule) => rule.cssText.includes("button") && rule.cssText.includes("display: none")))).toBe(false);
+    builtin.textContent = '.om-line { font-size: 48px }';
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect([...root.querySelectorAll("style")].some((style) => style.textContent === builtin.textContent)).toBe(true);
+    view.unmount();
+  } finally { button.remove(); builtin.remove(); fonts.remove(); }
 });
 
 test("custom CSS follows pinned layout and empty defaults add no style", async () => {

@@ -5,6 +5,22 @@ const ESCAPE = /\\(?:([\da-f]{1,6})(?:\r\n|[\t\n\r\f ])?|(\r\n|[\n\r\f])|([\s\S]
 const decode = (s: string) => s.replace(ESCAPE, (_, hex: string, newline: string, char: string) =>
   hex ? String.fromCodePoint(Math.min(parseInt(hex, 16) || 0xfffd, 0x10ffff)) : newline ? "" : char);
 
+/** Only inline data, fragments and relative same-origin resources are allowed. */
+function allowedResource(raw: string): boolean {
+  const token = raw.trim().replace(/^["']|["']$/g, "");
+  // Also reject authority-like raw prefixes, rather than depending on how a
+  // browser recovers invalid CSS escapes such as a single backslash before h.
+  if (token.replace(/\\/g, "/").startsWith("//")) return false;
+  const value = decode(token)
+    .replace(/[\s\x00-\x1f\x7f]/g, "");
+  if (/^data:/i.test(value) || value.startsWith("#")) return true;
+  // Special-scheme URL parsers treat backslashes as slashes. Reject leading
+  // backslashes conservatively, including ambiguous single-backslash authorities.
+  if (value.startsWith("\\")) return false;
+  const normalized = value.replace(/\\/g, "/");
+  return !normalized.startsWith("//") && !/^[a-z][a-z\d+.-]*:/i.test(normalized);
+}
+
 /** Read CSS without invoking a browser parser (which could start fetching resources).
  * Comments are removed outside strings, then escaped identifiers and URL contents are
  * decoded only for comparison. The original escapes remain in the injected text.
@@ -70,11 +86,20 @@ export function sanitizeCustomCss(input: string): { css: string; imports: number
     return i;
   };
   let css = "", imports = 0, urls = 0;
+  const functions: string[] = [];
+  const stringResources = new Set(["image-set", "-webkit-image-set", "src"]);
   for (let i = 0; i < source.length;) {
     const start = i;
     if (source[i] === '"' || source[i] === "'") {
-      i = stringEnd(source, i); css += source.slice(start, i); continue;
+      i = stringEnd(source, i);
+      const token = source.slice(start, i);
+      if (stringResources.has(functions.at(-1) ?? "") && !allowedResource(token)) {
+        urls++; css += " ";
+      } else css += token;
+      continue;
     }
+    if (source[i] === ")") functions.pop();
+    if (source[i] === "(") functions.push("");
     const at = source[i] === "@";
     if (at) i++;
     if (at || /[a-z_\\-]/i.test(source[i])) {
@@ -92,9 +117,11 @@ export function sanitizeCustomCss(input: string): { css: string; imports: number
       while (open < source.length && /\s/.test(source[open])) open++;
       if (!at && name === "url" && source[open] === "(") {
         i = urlEnd(open);
-        const value = decode(source.slice(open + 1, source[i - 1] === ")" ? i - 1 : i))
-          .replace(/[\s\x00-\x1f\x7f]/g, "").replace(/^["']|["']$/g, "");
-        if (/^(?:https?:|\/\/)/i.test(value)) { urls++; css += " "; continue; }
+        const value = source.slice(open + 1, source[i - 1] === ")" ? i - 1 : i);
+        if (!allowedResource(value)) { urls++; css += " "; continue; }
+      } else if (!at && source[open] === "(") {
+        functions.push(name);
+        i = open + 1;
       }
     }
     if (i === start) i++;

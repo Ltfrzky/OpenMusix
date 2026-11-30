@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Mode, Snapshot } from "../lib/types";
-  import Overlay from "../overlay/Overlay.svelte";
+  import { previewOverlay } from "./previewOverlay.svelte";
 
   let { snapshot, mode, artBase }: { snapshot: Snapshot | null; mode: Mode; artBase: string } = $props();
 
@@ -13,9 +13,9 @@
   <div class="canvas" style="transform: scale({scale})">
     <div class="safe"></div>
     {#if mode === "focus"}
-      <div class="source focus"><Overlay {snapshot} pinnedMode="focus" preview {artBase} /></div>
+      <div class="source focus" use:previewOverlay={{ snapshot, mode, artBase }}></div>
     {:else}
-      <div class="source widget"><Overlay {snapshot} pinnedMode="widget" preview {artBase} /></div>
+      <div class="source widget" use:previewOverlay={{ snapshot, mode, artBase }}></div>
     {/if}
   </div>
   <span class="badge">Preview · 1080p</span>
