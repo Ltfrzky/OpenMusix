@@ -2,14 +2,16 @@
   import type { Settings } from "../lib/types";
   import type { Snippet } from "svelte";
   import { api } from "./api";
+  import SavedSongs from "./SavedSongs.svelte";
   import RomanizationSection from "./RomanizationSection.svelte";
 
   let {
     settings,
     onSave,
     focusPort = 0,
+    onForget,
     spotify,
-  }: { settings: Settings; onSave: (patch: Partial<Settings>) => Promise<string | null>; focusPort?: number; spotify?: Snippet } = $props();
+  }: { settings: Settings; onSave: (patch: Partial<Settings>) => Promise<string | null>; focusPort?: number; onForget?: (key: string) => Promise<unknown>; spotify?: Snippet } = $props();
 
   let portDraft = $state(0);
   let portInput: HTMLInputElement | undefined = $state();
@@ -137,6 +139,8 @@
       {#if toast}<span class="hint">{toast}</span>{/if}
     </div>
   </section>
+
+  <SavedSongs {settings} {onForget} />
 
   {@render spotify?.()}
 </div>

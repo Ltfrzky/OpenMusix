@@ -8,6 +8,7 @@ export const api = {
   updateSettings: (patch: Partial<Settings>) => invoke<Settings>("update_settings", { patch }),
   setMode: (mode: Mode) => invoke<void>("set_mode", { mode }),
   nudge: (deltaMs: number) => invoke<number>("nudge_track_offset", { deltaMs }),
+  forgetTrack: (key: string) => invoke<Settings>("forget_track", { key }),
   resetTrackOffset: () => invoke<void>("reset_track_offset"),
   serverStatus: () => invoke<ServerStatus>("get_server_status"),
   restartServer: () => invoke<ServerStatus>("restart_server"),

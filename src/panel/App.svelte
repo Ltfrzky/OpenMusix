@@ -123,8 +123,22 @@
     if (!settings) return;
     saveSoon({ styles: { ...settings.styles, [mode]: s } });
   }
-  function fixPort() {
+  async function forgetTrack(key: string) {
+    const sent = revision;
+    accept(await api.forgetTrack(key), sent);
+    for (const field of ["trackOffsetsMs", "hiddenTracks"] as const) edited[field] = ++revision;
+  }
+  async function openSettings() {
     tab = "settings";
+    const sent = revision;
+    try {
+      accept(await api.getSettings(), sent);
+    } catch (e) {
+      actionError = String(e);
+    }
+  }
+  function fixPort() {
+    openSettings();
     focusPort++;
   }
 </script>
@@ -136,7 +150,7 @@
       <span class="name">OpenMusix</span>
     </div>
     <button class="nav" class:active={tab === "live"} onclick={() => (tab = "live")}><span class="icon">sensors</span>Live</button>
-    <button class="nav" class:active={tab === "settings"} onclick={() => (tab = "settings")}><span class="icon">settings</span>Settings</button>
+    <button class="nav" class:active={tab === "settings"} onclick={openSettings}><span class="icon">settings</span>Settings</button>
     <div class="grow"></div>
     <p class="status">
       <span class="led" class:ok={server?.state === "running"}></span>
@@ -184,7 +198,7 @@
         </aside>
       </div>
     {:else}
-      <SettingsView {settings} onSave={save} {focusPort}>
+      <SettingsView {settings} onSave={save} onForget={forgetTrack} {focusPort}>
         {#snippet spotify()}
           <SpotifySetup settings={settings!} onSave={save} />
         {/snippet}

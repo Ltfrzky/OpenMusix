@@ -151,6 +151,7 @@ pub fn run() {
             commands::toggle_mode,
             commands::nudge_track_offset,
             commands::reset_track_offset,
+            commands::forget_track,
             commands::get_server_status,
             commands::restart_server,
             commands::clear_lyrics_cache,

@@ -24,6 +24,7 @@ vi.mock("./api", () => ({
     listPacks: vi.fn(async () => []),
     updateSettings: (p: object) => updateSettings(p),
     setMode: vi.fn(async () => {}),
+    forgetTrack: vi.fn(async () => ({ ...settings, trackOffsetsMs: {} })),
   },
   onSnapshot: vi.fn((cb: (s: Snapshot) => void) => { receiveSnapshot = cb; return new Promise<() => void>((r) => { releaseListen = () => { order.push("listening"); r(() => {}); }; }); }),
   onServerStatus: vi.fn(async () => () => {}),
@@ -238,4 +239,40 @@ test("settings toggle failures remain inline", async () => {
   expect(getAllByText("Autostart unavailable")).toHaveLength(1);
   await fireEvent.click(getByRole("button", { name: "sensorsLive" }));
   expect(queryByText("Autostart unavailable")).toBeNull();
+});
+
+
+test("saved song removal updates the settings card through the dedicated command", async () => {
+  const { getByRole, queryByRole } = render(App);
+  releaseListen();
+  await tick();
+  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  await fireEvent.click(getByRole("button", { name: "Forget a - b" }));
+  expect(api.forgetTrack).toHaveBeenCalledWith("a|b");
+  expect(queryByRole("button", { name: "Forget a - b" })).toBeNull();
+  expect(getByRole("button", { name: "Forget other - song" })).toBeTruthy();
+  expect(updateSettings).not.toHaveBeenCalled();
+});
+
+test("opening Settings refreshes songs saved since startup", async () => {
+  const { getByRole } = render(App);
+  releaseListen();
+  await tick();
+  vi.mocked(api.getSettings).mockResolvedValueOnce({ ...settings, trackOffsetsMs: { "fresh|song": 200 } } as Awaited<ReturnType<typeof api.getSettings>>);
+  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  expect(getByRole("button", { name: "Forget fresh - song" })).toBeTruthy();
+});
+
+
+test("an older settings refresh cannot restore a song just forgotten", async () => {
+  const { getByRole, queryByRole } = render(App);
+  releaseListen();
+  await tick();
+  let resolve!: (saved: Awaited<ReturnType<typeof api.getSettings>>) => void;
+  vi.mocked(api.getSettings).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  await fireEvent.click(getByRole("button", { name: "Forget a - b" }));
+  resolve(settings as Awaited<ReturnType<typeof api.getSettings>>);
+  await tick();
+  expect(queryByRole("button", { name: "Forget a - b" })).toBeNull();
 });

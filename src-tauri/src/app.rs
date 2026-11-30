@@ -221,6 +221,49 @@ mod tests {
         })
     }
 
+    #[test]
+    fn forgetting_current_song_persists_and_broadcasts_cleared_adjustments() {
+        let d = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(d.path(), "http://127.0.0.1:9");
+        ctx.settings.update(|s| {
+            s.track_offsets_ms.insert("artist|song".into(), 250);
+            s.track_offsets_ms.insert("other|song".into(), -100);
+            s.hidden_tracks.push("artist|song".into());
+            s.hidden_tracks.push("other|song".into());
+        }).unwrap();
+        ctx.hub.modify(|s| s.track_key = Some("artist|song".into()));
+        ctx.sync_settings();
+        let mut rx = ctx.hub.subscribe();
+        rx.borrow_and_update();
+        let saved = crate::commands::forget_track_inner(&ctx, "artist|song").unwrap();
+        assert!(rx.has_changed().unwrap());
+        let snap = ctx.hub.current();
+        assert_eq!(snap.track_offset_ms, 0);
+        assert!(!snap.lyrics_hidden);
+        assert_eq!(saved.track_offsets_ms.get("other|song"), Some(&-100));
+        assert_eq!(saved.hidden_tracks, ["other|song"]);
+        assert_eq!(SettingsStore::load(d.path().join("settings.json")).get(), saved);
+        // A normal settings patch after removal must keep it removed.
+        ctx.settings.update(|s| *s = crate::commands::apply_patch(s, serde_json::json!({"port":9000})).unwrap()).unwrap();
+        assert!(!ctx.settings.get().track_offsets_ms.contains_key("artist|song"));
+    }
+
+    #[test]
+    fn failed_forget_does_not_publish_or_change_settings() {
+        let d = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(d.path(), "http://127.0.0.1:9");
+        ctx.settings.update(|s| { s.track_offsets_ms.insert("artist|song".into(), 250); }).unwrap();
+        ctx.hub.modify(|s| s.track_key = Some("artist|song".into()));
+        ctx.sync_settings();
+        let before = ctx.settings.get();
+        let snapshot = ctx.hub.current();
+        std::fs::create_dir(d.path().join("settings.json.tmp")).unwrap();
+        assert!(crate::commands::forget_track_inner(&ctx, "artist|song").is_err());
+        assert_eq!(ctx.settings.get(), before);
+        assert_eq!(ctx.hub.current(), snapshot);
+        assert_eq!(SettingsStore::load(d.path().join("settings.json")).get(), before);
+    }
+
     fn song(title: &str) -> SourceSnapshot {
         SourceSnapshot {
             track: crate::model::Track { title: title.into(), artist: "Artist".into(), duration_ms: Some(200_000), ..Default::default() },

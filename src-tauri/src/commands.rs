@@ -25,6 +25,12 @@ pub fn apply_nudge(map: &mut HashMap<String, i32>, key: &str, delta: i32) -> i32
     v
 }
 
+/// Forget both kinds of saved adjustments for a song.
+pub fn forget_track_in(settings: &mut Settings, key: &str) {
+    settings.track_offsets_ms.remove(key);
+    settings.hidden_tracks.retain(|saved| saved != key);
+}
+
 /// Merge `patch` (partial camelCase JSON) onto `current`, recursing into objects.
 /// Fields the patch doesn't name are kept, so backend-side changes are never clobbered.
 pub fn apply_patch(current: &Settings, patch: serde_json::Value) -> Result<Settings, String> {
@@ -261,6 +267,17 @@ pub fn nudge_track_offset_inner(ctx: &AppCtx, delta_ms: i32) -> Result<i32, Stri
     Ok(out)
 }
 
+pub fn forget_track_inner(ctx: &AppCtx, key: &str) -> Result<Settings, String> {
+    let settings = ctx.settings.update(|s| forget_track_in(s, key)).map_err(err)?;
+    ctx.sync_settings();
+    Ok(settings)
+}
+
+#[tauri::command]
+pub fn forget_track(ctx: Ctx<'_>, key: String) -> Result<Settings, String> {
+    forget_track_inner(&ctx, &key)
+}
+
 #[tauri::command]
 pub fn reset_track_offset(ctx: Ctx<'_>) -> Result<(), String> {
     let Some(key) = ctx.hub.current().track_key else { return Ok(()) };
@@ -336,6 +353,21 @@ pub fn show_main(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn forget_track_removes_both_adjustments_and_leaves_other_songs() {
+        let mut settings = Settings {
+            track_offsets_ms: HashMap::from([("a|b".into(), 100), ("c|d".into(), -200)]),
+            hidden_tracks: vec!["a|b".into(), "c|d".into()], ..Default::default()
+        };
+        let before = settings.clone();
+        forget_track_in(&mut settings, "unknown");
+        assert_eq!(settings, before);
+        forget_track_in(&mut settings, "a|b");
+        assert_eq!(settings.track_offsets_ms, HashMap::from([("c|d".into(), -200)]));
+        assert_eq!(settings.hidden_tracks, ["c|d"]);
+        let after = settings.clone();
+        forget_track_in(&mut settings, "a|b");
+        assert_eq!(settings, after);
+    }
     #[test] fn port_restart_reconnects_only_enabled_windows_after_success() {
         let mut calls = 0;
         apply_port_restart(ServerStatus::Running { port: 9000 }, true, || { calls += 1; Ok(()) }).unwrap();
