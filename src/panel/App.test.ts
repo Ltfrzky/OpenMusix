@@ -264,15 +264,58 @@ test("opening Settings refreshes songs saved since startup", async () => {
 });
 
 
-test("an older settings refresh cannot restore a song just forgotten", async () => {
+test.each(["refresh", "save"])("an older %s cannot restore a song just forgotten", async (source) => {
   const { getByRole, queryByRole } = render(App);
   releaseListen();
   await tick();
-  let resolve!: (saved: Awaited<ReturnType<typeof api.getSettings>>) => void;
-  vi.mocked(api.getSettings).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  let resolve!: () => void;
+  if (source === "refresh") vi.mocked(api.getSettings).mockImplementationOnce(() => new Promise((done) => { resolve = () => done(settings as Awaited<ReturnType<typeof api.getSettings>>); }));
+  else {
+    updateSettings.mockImplementationOnce(() => new Promise((done) => { resolve = () => done(settings); }));
+    await fireEvent.click(getByRole("button", { name: /Show read-along/ }));
+  }
   await fireEvent.click(getByRole("button", { name: /Settings/ }));
   await fireEvent.click(getByRole("button", { name: "Forget a - b" }));
-  resolve(settings as Awaited<ReturnType<typeof api.getSettings>>);
+  resolve();
   await tick();
+  expect(queryByRole("button", { name: "Forget a - b" })).toBeNull();
+});
+
+
+test.each([false, true])("overlapping forgets remove both songs (newest reply first: %s)", async (newestFirst) => {
+  type Saved = Awaited<ReturnType<typeof api.getSettings>>;
+  let resolveA!: (saved: Saved) => void;
+  let resolveB!: (saved: Saved) => void;
+  vi.mocked(api.forgetTrack)
+    .mockImplementationOnce(() => new Promise((done) => { resolveA = done; }))
+    .mockImplementationOnce(() => new Promise((done) => { resolveB = done; }));
+  const { getByRole, queryByRole } = render(App);
+  releaseListen();
+  await tick();
+  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  await fireEvent.click(getByRole("button", { name: "Forget a - b" }));
+  await fireEvent.click(getByRole("button", { name: "sensorsLive" }));
+  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  await fireEvent.click(getByRole("button", { name: "Forget other - song" }));
+  const replyA = () => resolveA({ ...settings, trackOffsetsMs: {} } as Saved);
+  const replyB = () => resolveB({ ...settings, trackOffsetsMs: {}, hiddenTracks: [] } as Saved);
+  (newestFirst ? replyB : replyA)();
+  await tick();
+  (newestFirst ? replyA : replyB)();
+  await tick();
+  expect(queryByRole("button", { name: "Forget a - b" })).toBeNull();
+  expect(queryByRole("button", { name: "Forget other - song" })).toBeNull();
+});
+
+test("failed forgets still show the saved song error and allow retry", async () => {
+  vi.mocked(api.forgetTrack).mockRejectedValueOnce("Could not forget song");
+  const { getByRole, queryByRole } = render(App);
+  releaseListen();
+  await tick();
+  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  await fireEvent.click(getByRole("button", { name: "Forget a - b" }));
+  expect(getByRole("alert").textContent).toBe("Could not forget song");
+  expect(getByRole("button", { name: "Forget a - b" }).hasAttribute("disabled")).toBe(false);
+  await fireEvent.click(getByRole("button", { name: "Forget a - b" }));
   expect(queryByRole("button", { name: "Forget a - b" })).toBeNull();
 });

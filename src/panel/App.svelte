@@ -123,10 +123,19 @@
     if (!settings) return;
     saveSoon({ styles: { ...settings.styles, [mode]: s } });
   }
+  let forgetIssued = 0;
+  let forgetApplied = 0;
   async function forgetTrack(key: string) {
     const sent = revision;
-    accept(await api.forgetTrack(key), sent);
-    for (const field of ["trackOffsetsMs", "hiddenTracks"] as const) edited[field] = ++revision;
+    const request = ++forgetIssued;
+    const saved = await api.forgetTrack(key);
+    accept(saved, sent);
+    if (request > forgetApplied) {
+      forgetApplied = request;
+      // Commands run serially: a later forget includes earlier removals.
+      // Mark these fields edited again so older saves and refreshes cannot restore them.
+      edit({ trackOffsetsMs: saved.trackOffsetsMs, hiddenTracks: saved.hiddenTracks });
+    }
   }
   async function openSettings() {
     tab = "settings";
