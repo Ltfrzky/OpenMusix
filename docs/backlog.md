@@ -465,7 +465,7 @@ Audit of `feat/improvement-loop-2` @ `ce6ccee` (2026-11-30), after Sprints 1–6
 | B-17 | An unreadable Spotify reply is treated as "nothing playing" | Bug | P1 | S | RISKY | `playback/spotify.rs` |
 | B-18 | Cover art is served with any claimed MIME type and downloaded without a size cap | Bug | P2 | M | RISKY | `playback/system.rs`, `server.rs` |
 
-### B-19 · Connect Spotify can stay on "Waiting for browser…" forever
+### B-19 · Done · Sprint 7 · Connect Spotify can stay on "Waiting for browser…" forever
 - **Type:** Bug · **Priority:** P1 · **Effort:** S · **Risk:** not risky (panel state only; no backend change)
 - **Files:** `src/panel/SpotifySetup.svelte`, `src/panel/SpotifySetup.test.ts`
 - **Rationale:** `connect()` sets `waiting = true` after `spotify_connect` returns (`src/panel/SpotifySetup.svelte:43`), and the Connect button is `disabled={waiting}` (`:101`). The only thing that clears `waiting` is the `spotify-status` event (`:23`), which the backend emits only when the connected flag changes (`lib.rs:114-120` forwards `watch_connected`). A user who clicks Deny, closes the browser tab, or whose token exchange fails never produces that event: `SpotifyAuth::finish` returns an error page for `error=access_denied` and for a failed token request (`spotify_auth.rs:203-205`, `:235`) without changing `connected`. The button then stays disabled showing "Waiting for browser…" until the panel is restarted, and the hint keeps telling the user to approve in a tab that may be gone. The backend gives up on the login after 600 s (`spotify_auth.rs:211`), so the panel should too.

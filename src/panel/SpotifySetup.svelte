@@ -10,6 +10,17 @@
   let error = $state<string | null>(null);
   let waiting = $state(false);
   let copied = $state(false);
+  let waitingTimer: ReturnType<typeof setTimeout> | undefined;
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+  let connectAttempt = 0;
+  let destroyed = false;
+
+  function clearWaiting() {
+    connectAttempt++;
+    clearTimeout(waitingTimer);
+    waitingTimer = undefined;
+    waiting = false;
+  }
 
   const redirect = $derived(`http://127.0.0.1:${settings.port}/spotify/callback`);
 
@@ -20,14 +31,21 @@
   const refresh = async () => (status = await api.spotifyStatus());
   onMount(() => {
     const off = onSpotifyStatus(() => {
-      waiting = false;
+      clearWaiting();
       refresh();
     });
     off.then(refresh);
-    return () => off.then((f) => f());
+    return () => {
+      destroyed = true;
+      clearWaiting();
+      clearTimeout(copiedTimer);
+      off.then((f) => f());
+    };
   });
 
   async function connect() {
+    if (waiting || destroyed) return;
+    const attempt = ++connectAttempt;
     error = null;
     const trimmed = clientId.trim();
     if (!/^[0-9a-f]{32}$/i.test(trimmed)) {
@@ -36,13 +54,19 @@
     }
     if (trimmed !== settings.spotifyClientId) {
       const e = await onSave({ spotifyClientId: trimmed });
+      if (attempt !== connectAttempt) return;
       if (e) return void (error = e);
     }
     try {
       await api.spotifyConnect();
+      if (attempt !== connectAttempt) return;
       waiting = true;
+      waitingTimer = setTimeout(() => {
+        clearWaiting();
+        error = "Spotify did not answer. Press Connect to try again.";
+      }, 600_000);
     } catch (e) {
-      error = String(e);
+      if (attempt === connectAttempt) error = String(e);
     }
   }
   async function disconnect() {
@@ -59,8 +83,10 @@
     copied = false;
     try {
       await navigator.clipboard.writeText(redirect);
+      if (destroyed) return;
       copied = true;
-      setTimeout(() => (copied = false), 1500);
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => (copied = false), 1500);
     } catch (e) {
       error = String(e);
     }
@@ -99,6 +125,7 @@
     <div class="connect">
       <input type="text" placeholder="Client ID" spellcheck="false" bind:value={clientId} onkeydown={(e) => e.key === "Enter" && connect()} />
       <button class="btn tally" onclick={connect} disabled={waiting}>{waiting ? "Waiting for browser…" : "Connect"}</button>
+      {#if waiting}<button class="btn ghost" onclick={clearWaiting}>Cancel</button>{/if}
     </div>
     {#if waiting}<p class="hint">Approve OpenMusix in the browser tab that just opened.</p>{/if}
   {/if}
