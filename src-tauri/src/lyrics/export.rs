@@ -6,16 +6,27 @@ use std::fmt::Write;
 pub fn format_lrc(lines: &[LyricLine]) -> String {
     let mut out = String::new();
     for line in lines {
-        let ms = line.time_ms;
-        // Keep conventional centiseconds unless that would lose millisecond precision.
-        let fraction = if ms.is_multiple_of(10) {
-            format!("{:02}", ms % 1000 / 10)
+        write!(out, "[{}]", stamp(line.time_ms)).unwrap();
+        if line.words.is_empty() {
+            out.push_str(&line.text);
         } else {
-            format!("{:03}", ms % 1000)
-        };
-        writeln!(out, "[{:02}:{:02}.{}]{}", ms / 60_000, ms / 1000 % 60, fraction, line.text).unwrap();
+            for word in &line.words {
+                write!(out, "<{}>{}", stamp(word.time_ms), word.text).unwrap();
+            }
+        }
+        out.push('\n');
     }
     out
+}
+
+fn stamp(ms: u64) -> String {
+    // Keep conventional centiseconds unless that would lose millisecond precision.
+    let fraction = if ms.is_multiple_of(10) {
+        format!("{:02}", ms % 1000 / 10)
+    } else {
+        format!("{:03}", ms % 1000)
+    };
+    format!("{:02}:{:02}.{}", ms / 60_000, ms / 1000 % 60, fraction)
 }
 
 pub fn lrc_file_name(track: &Track) -> String {
@@ -51,9 +62,9 @@ mod tests {
 
     #[test] fn formatted_lines_round_trip_without_losing_precision() {
         let lines = vec![
-            LyricLine { time_ms: 0, text: "start".into() },
-            LyricLine { time_ms: 1234, text: "precise".into() },
-            LyricLine { time_ms: 612_340, text: "".into() },
+            LyricLine { time_ms: 0, text: "start".into(), words: vec![] },
+            LyricLine { time_ms: 1234, text: "precise".into(), words: vec![] },
+            LyricLine { time_ms: 612_340, text: "".into(), words: vec![] },
         ];
         let text = format_lrc(&lines);
         assert_eq!(text, "[00:00.00]start\n[00:01.234]precise\n[10:12.34]\n");
@@ -86,4 +97,11 @@ mod tests {
         assert!(long.len() <= 207);
         assert!(long.ends_with(".lrc"));
     }
+    #[test] fn enhanced_word_stamps_round_trip() {
+        let source = "[00:12.00]<00:12.00>Hel<00:12.401>lo world<00:13.00>\n";
+        let lines = parse_lrc(source);
+        assert_eq!(format_lrc(&lines), source);
+        assert_eq!(parse_lrc(&format_lrc(&lines)), lines);
+    }
+
 }

@@ -74,3 +74,11 @@ test("falls back when CSS exists without supports", () => {
   expect(styleVars({ ...PRESETS.spotlight, textColor: "notacolor" })["--om-text"]).toBe(PRESETS.spotlight.textColor);
   expect(styleVars({ ...PRESETS.spotlight, textColor: "rgb(1 2 3 / 50%)" })["--om-text"]).toBe("rgb(1 2 3 / 50%)");
 });
+
+
+test("karaoke uses the existing sanitized colours and leaves off styling intact", () => {
+  for (const karaoke of ["off", "words", "estimated"] as const) {
+    expect(styleVars({ ...PRESETS.spotlight, karaoke })).toEqual(styleVars(PRESETS.spotlight));
+  }
+  expect(Object.values(PRESETS).every((style) => style.karaoke === "off")).toBe(true);
+});

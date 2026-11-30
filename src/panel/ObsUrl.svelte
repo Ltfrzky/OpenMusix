@@ -1,9 +1,11 @@
 <script lang="ts">
+  import ApiAccess from "./ApiAccess.svelte";
+  import type { Settings } from "../lib/types";
   import { tick } from "svelte";
   import type { Mode } from "../lib/types";
   import { obsUrl, tiktokUrl } from "./obsUrl";
 
-  let { port }: { port: number } = $props();
+  let { port, apiToken, onSave }: { port: number; apiToken?: string; onSave?: (patch: Partial<Settings>) => Promise<string | null> } = $props();
   let copied: string | null = $state(null);
   let copyError = $state(false);
   let fallback = $state("");
@@ -104,6 +106,8 @@
     <input aria-label="URL to copy" readonly value={fallback} bind:this={fallbackInput} />
   {/if}
 </section>
+
+{#if apiToken && onSave}<ApiAccess {port} token={apiToken} {onSave} />{/if}
 
 <style>
   .sub {

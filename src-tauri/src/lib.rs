@@ -9,6 +9,7 @@ pub mod playback;
 pub mod roman;
 pub mod server;
 pub mod settings;
+pub mod api_ws;
 pub mod shell;
 pub mod spotify_auth;
 

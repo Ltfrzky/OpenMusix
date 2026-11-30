@@ -408,7 +408,7 @@ mod tests {
             assert!(save_snapshot_as_local(&service, &snapshot).is_err());
             assert!(!service.local_dir().exists());
         }
-        snapshot.lyrics = LyricsStatus::Ready(LyricsResult::Synced(vec![LyricLine { time_ms: 0, text: "hi".into() }]));
+        snapshot.lyrics = LyricsStatus::Ready(LyricsResult::Synced(vec![LyricLine { time_ms: 0, text: "hi".into(), words: vec![] }]));
         let playing = snapshot.now_playing.take();
         assert_eq!(save_snapshot_as_local(&service, &snapshot).unwrap_err(), "Nothing is playing.");
         snapshot.now_playing = playing;

@@ -25,7 +25,8 @@ export function fontStack(family: string): string {
   return `${primary}, "Segoe UI", system-ui, sans-serif`;
 }
 
-/** CSS custom properties consumed by the overlay views. `fit` caps text to the window height (floating window). */
+/** CSS custom properties consumed by the overlay views. Karaoke fills from --om-dim to --om-hl.
+ * `fit` caps text to the window height (floating window). */
 export function styleVars(s: Style, opts: { fit?: boolean; mode?: Mode } = {}): Record<string, string> {
   const fallback = opts.mode === "widget" ? PRESETS.glass : PRESETS.spotlight;
   return {

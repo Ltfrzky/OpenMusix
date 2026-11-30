@@ -57,11 +57,30 @@ pub struct Art {
 pub struct Hub {
     tx: watch::Sender<Snapshot>,
     art: RwLock<Option<Art>>,
+    api_token: RwLock<String>,
+    api_token_changes: watch::Sender<()>,
 }
 
 impl Hub {
     pub fn new(initial: Snapshot) -> Self {
-        Self { tx: watch::Sender::new(initial), art: RwLock::new(None) }
+        Self { tx: watch::Sender::new(initial), art: RwLock::new(None), api_token: RwLock::new(crate::settings::new_api_token()), api_token_changes: watch::Sender::new(()) }
+    }
+
+    pub fn set_api_token(&self, token: String) {
+        let mut current = self.api_token.write().expect("API token lock");
+        if *current != token {
+            *current = token;
+            self.api_token_changes.send_modify(|_| {});
+        }
+    }
+
+    /// Subscribe while holding the token lock so rotation cannot race authentication.
+    pub fn authenticate_api_token(&self, candidate: &str) -> Option<watch::Receiver<()>> {
+        use sha2::{Digest, Sha256};
+        use subtle::ConstantTimeEq;
+        let expected = self.api_token.read().expect("API token lock");
+        bool::from(Sha256::digest(expected.as_bytes()).ct_eq(&Sha256::digest(candidate.as_bytes())))
+            .then(|| self.api_token_changes.subscribe())
     }
 
     pub fn subscribe(&self) -> watch::Receiver<Snapshot> {
@@ -105,6 +124,17 @@ mod tests {
         assert!(!rx.has_changed().unwrap());
         h.modify(|s| s.mode = Mode::Widget);
         assert!(rx.has_changed().unwrap());
+    }
+    #[test] fn token_subscription_captures_rotation_before_pump_starts() {
+        let h = Hub::new(Snapshot::default());
+        h.set_api_token("a".repeat(64));
+        let rx = h.authenticate_api_token(&"a".repeat(64)).unwrap();
+        h.set_api_token("a".repeat(64));
+        assert!(!rx.has_changed().unwrap());
+        h.set_api_token("b".repeat(64));
+        assert!(rx.has_changed().unwrap());
+        assert!(h.authenticate_api_token(&"a".repeat(64)).is_none());
+        assert!(!h.authenticate_api_token(&"b".repeat(64)).unwrap().has_changed().unwrap());
     }
     #[test] fn art_roundtrip() {
         let h = Hub::new(Snapshot::default());

@@ -226,7 +226,7 @@ mod pipeline_tests {
 
     fn on() -> Romanize { Romanize { enabled: true, ..Default::default() } }
     fn synced(texts: &[&str]) -> LyricsStatus {
-        LyricsStatus::Ready(LyricsResult::Synced(texts.iter().enumerate().map(|(i, t)| LyricLine { time_ms: i as u64 * 1000, text: t.to_string() }).collect()))
+        LyricsStatus::Ready(LyricsResult::Synced(texts.iter().enumerate().map(|(i, t)| LyricLine { time_ms: i as u64 * 1000, text: t.to_string(), words: vec![] }).collect()))
     }
     fn out() -> RomanOutput { RomanOutput { lines: vec![Some("a1".into()), None], missing: vec![RomanLang::Ja] } }
 

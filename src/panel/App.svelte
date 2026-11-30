@@ -90,7 +90,10 @@
   }
   async function save(patch: Partial<Settings>): Promise<string | null> {
     if (!settings) return null;
-    edit(patch);
+    // Credentials must stay confirmed even if both saving and recovery fail.
+    const optimistic = { ...patch };
+    delete optimistic.apiToken;
+    edit(optimistic);
     const sent = revision;
     try {
       accept(await api.updateSettings(patch), sent);
@@ -231,7 +234,7 @@
             </div>
           </div>
           <Monitor {snapshot} mode={styleMode} {artBase} />
-          <ObsUrl {port} />
+          <ObsUrl {port} apiToken={settings.apiToken} onSave={save} />
         </div>
         <aside class="controls">
           <OffsetControls

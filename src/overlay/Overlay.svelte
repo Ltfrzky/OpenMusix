@@ -3,6 +3,7 @@
   import { PlaybackClock, effectivePosition } from "../lib/timing";
   import { currentLineIndex } from "../lib/lyricsIndex";
   import { cssText, styleVars } from "./styleVars";
+  import { customCss } from "./customCss";
   import FocusView from "./FocusView.svelte";
   import WidgetView from "./WidgetView.svelte";
 
@@ -17,6 +18,7 @@
 
   const clock = new PlaybackClock();
   let index = $state(-1);
+  let positionMs = $state(0);
 
   $effect.pre(() => {
     const np = snapshot?.nowPlaying;
@@ -67,7 +69,9 @@
     const animate = !!s?.nowPlaying?.isPlaying && ls.length > 0 && !disconnected;
     let id = 0;
     const loop = () => {
-      index = s?.nowPlaying && ls.length ? currentLineIndex(ls, effectivePosition(clock, Date.now(), s.globalOffsetMs, s.trackOffsetMs)) : -1;
+      const position = s?.nowPlaying ? effectivePosition(clock, Date.now(), s.globalOffsetMs, s.trackOffsetMs) : 0;
+      positionMs = position;
+      index = s?.nowPlaying && ls.length ? currentLineIndex(ls, position) : -1;
       if (animate) id = raf(loop);
     };
     loop();
@@ -77,6 +81,7 @@
 
 {#if snapshot && style && !(snapshot.hideWhenIdle && (np === null || (!preview && pausedLong)))}
   <div
+    use:customCss={style.customCss ?? ""}
     class="om-root"
     class:idle={disconnected || np === null}
     class:paused={np !== null && !np.isPlaying}
@@ -85,9 +90,9 @@
   >
     {#if np}
       {#if mode === "focus"}
-        <FocusView {lines} {index} {style} track={np.track} {message} {plainText} {roman} {display} />
+        <FocusView {lines} {index} {style} {positionMs} track={np.track} {message} {plainText} {roman} {display} />
       {:else}
-        <WidgetView {lines} {index} {style} track={np.track} {message} {plainText} {artUrl} {roman} {display} />
+        <WidgetView {lines} {index} {style} {positionMs} track={np.track} {message} {plainText} {artUrl} {roman} {display} />
       {/if}
     {/if}
   </div>

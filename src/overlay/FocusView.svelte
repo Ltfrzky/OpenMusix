@@ -6,6 +6,7 @@
   let {
     lines,
     index,
+    positionMs = 0,
     style,
     track,
     message,
@@ -15,6 +16,7 @@
   }: {
     lines: LyricLine[];
     index: number;
+    positionMs?: number;
     style: Style;
     track: Track;
     message: string | null;
@@ -62,7 +64,9 @@
     <div bind:this={column} class="column" style="transform: translateY({offset}px)">
       {#each lines as line, i (i)}
         <p bind:this={els[i]} class="om-line" class:current={i === index} style={look(i)}>
-          <RomanText text={line.text || "♪"} roman={roman?.[i] ?? null} {display} />
+          <RomanText text={line.text || "♪"} roman={roman?.[i] ?? null} {display}
+            {line} karaoke={i === index ? style.karaoke : "off"} {positionMs}
+            endMs={lines[i + 1]?.timeMs ?? track.durationMs} />
         </p>
       {/each}
     </div>

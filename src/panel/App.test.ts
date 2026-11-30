@@ -9,6 +9,7 @@ let releaseListen: () => void = () => {};
 let receiveSnapshot: (s: Snapshot) => void;
 let receiveServerStatus: (s: ServerStatus) => void;
 const settings = {
+  apiToken: "a".repeat(64),
   port: 7878, hotkey: "Ctrl+Alt+L", nudgeEarlierHotkey: "", nudgeLaterHotkey: "", mode: "widget", globalOffsetMs: 0, trackOffsetsMs: { "a|b": 300 }, hiddenTracks: ["other|song"],
   styles: { focus: PRESETS.spotlight, widget: PRESETS.glass }, showPlainLyrics: false, hideWhenIdle: false,
   startWithWindows: false, minimizeToTray: true, floatingWindow: false, spotifyClientId: null,
@@ -371,4 +372,28 @@ test("a delayed startup read cannot replace a newer server status event", async 
   resolveStatus({ state: "running", port: 7878 });
   await tick();
   getByText("Overlay live on :9000");
+});
+
+
+test("regeneration keeps confirmed token when saving and settings recovery both reject", async () => {
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const view = render(App);
+  releaseListen();
+  await tick(30);
+  let reject!: (reason: unknown) => void;
+  updateSettings.mockImplementationOnce(() => new Promise((_resolve, r) => { reject = r; }));
+  vi.mocked(api.getSettings).mockRejectedValueOnce("Reload failed");
+  await fireEvent.click(view.getByText("Regenerate token"));
+  const token = view.getByLabelText("API token") as HTMLInputElement;
+  expect(token.value).toBe(settings.apiToken);
+  expect((view.getByText("Copy token") as HTMLButtonElement).disabled).toBe(true);
+  expect((view.getByText("Copy API URL") as HTMLButtonElement).disabled).toBe(true);
+  reject("Disk full");
+  await tick(30);
+  expect(token.value).toBe(settings.apiToken);
+  await fireEvent.click(view.getByText("Copy token"));
+  expect(writeText).toHaveBeenLastCalledWith(settings.apiToken);
+  await fireEvent.click(view.getByText("Copy API URL"));
+  expect(writeText).toHaveBeenLastCalledWith("ws://127.0.0.1:7878/api/v1/ws?token=" + settings.apiToken);
 });

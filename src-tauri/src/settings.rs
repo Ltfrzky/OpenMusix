@@ -4,6 +4,24 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::RwLock;
 
+pub const MAX_CUSTOM_CSS_BYTES: usize = 32 * 1024;
+
+/// 256 random bits from the operating system; never include this value in logs.
+pub fn new_api_token() -> String {
+    use rand::TryRngCore;
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.try_fill_bytes(&mut bytes).expect("OS random source unavailable");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn deserialize_api_token<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let token = String::deserialize(d)?;
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(serde::de::Error::custom("invalid API token"));
+    }
+    Ok(token)
+}
+
 pub const DEFAULT_PORT: u16 = 7878;
 pub const OFFSET_LIMIT_MS: i32 = 2000;
 
@@ -41,6 +59,15 @@ pub enum Background {
     Panel,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Karaoke {
+    #[default]
+    Off,
+    Words,
+    Estimated,
+}
+
 /// Where romanized text goes relative to the original line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +99,18 @@ pub struct Style {
     pub line_count: u8,
     pub show_art: bool,
     pub background: Background,
+    #[serde(default)]
+    pub karaoke: Karaoke,
+    #[serde(default, deserialize_with = "deserialize_custom_css")]
+    pub custom_css: String,
+}
+
+fn deserialize_custom_css<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let css = String::deserialize(d)?;
+    if css.len() > MAX_CUSTOM_CSS_BYTES {
+        return Err(serde::de::Error::custom("custom CSS exceeds 32 KB"));
+    }
+    Ok(css)
 }
 
 impl Style {
@@ -89,6 +128,8 @@ impl Style {
             line_count: 7,
             show_art: false,
             background: Background::Transparent,
+            karaoke: Karaoke::Off,
+            custom_css: String::new(),
         }
     }
     /// Must equal `PRESETS.glass` in `src/lib/presets.ts`.
@@ -105,9 +146,12 @@ impl Style {
             line_count: 3,
             show_art: true,
             background: Background::Panel,
+            karaoke: Karaoke::Off,
+            custom_css: String::new(),
         }
     }
     fn clamp(&mut self) {
+        if self.custom_css.len() > MAX_CUSTOM_CSS_BYTES { self.custom_css.clear(); }
         self.line_count = self.line_count.clamp(1, 9);
         self.font_size_px = self.font_size_px.clamp(10, 160);
     }
@@ -152,9 +196,11 @@ impl<'de> Deserialize<'de> for Styles {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    #[serde(deserialize_with = "deserialize_api_token")]
+    pub api_token: String,
     pub port: u16,
     pub hotkey: String,
     pub nudge_earlier_hotkey: String,
@@ -178,9 +224,18 @@ pub struct Settings {
     pub romanize: Romanize,
 }
 
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut value = serde_json::to_value(self).map_err(|_| std::fmt::Error)?;
+        value["apiToken"] = serde_json::Value::String("[REDACTED]".into());
+        f.debug_tuple("Settings").field(&value).finish()
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            api_token: new_api_token(),
             port: DEFAULT_PORT,
             hotkey: "Ctrl+Alt+L".into(),
             nudge_earlier_hotkey: String::new(),
@@ -311,7 +366,9 @@ pub struct SettingsStore {
 impl SettingsStore {
     /// Never fails: a missing file gives defaults; a corrupt one is copied to `.bak` first.
     pub fn load(path: PathBuf) -> Self {
-        let mut rewrite = false;
+        let mut rewrite = std::fs::read(&path).ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .is_none_or(|v| v.get("apiToken").is_none());
         let mut settings = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
                 Ok(s) => s,
@@ -395,7 +452,7 @@ mod tests {
     }
     #[test] fn clean_upgrade_does_not_migrate_new_literal_closers_after_save() {
         let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
-        let bytes = br#"{ "trackKeysMigrated": true }"#;
+        let bytes = br#"{ "apiToken":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "trackKeysMigrated": true }"#;
         std::fs::write(&p, bytes).unwrap();
         let store = SettingsStore::load(p.clone());
         assert_eq!(std::fs::read(&p).unwrap(), bytes);
@@ -412,7 +469,7 @@ mod tests {
     #[test] fn fresh_settings_need_no_nested_bracket_key_migration() {
         let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
         let store = SettingsStore::load(p.clone());
-        assert!(!p.exists());
+        assert!(p.exists()); // The per-install API token is persisted on first load.
         let saved = store.update(|s| {
             s.track_offsets_ms.insert("literal|song )".into(), 100);
             s.hidden_tracks.push("literal|song )".into());
@@ -420,6 +477,27 @@ mod tests {
         let bytes = std::fs::read(&p).unwrap();
         assert_eq!(SettingsStore::load(p.clone()).get(), saved);
         assert_eq!(std::fs::read(p).unwrap(), bytes);
+    }
+
+    #[test] fn api_token_persists_salvages_and_rotates_without_losing_fields() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        let store = SettingsStore::load(p.clone());
+        let first = store.get();
+        assert_eq!(first.api_token.len(), 64);
+        assert_eq!(SettingsStore::load(p.clone()).get(), first);
+        assert!(!format!("{first:?}").contains(&first.api_token));
+        let rotated = store.update(|s| s.api_token = new_api_token()).unwrap();
+        assert_ne!(rotated.api_token, first.api_token);
+        assert_eq!(SettingsStore::load(p.clone()).get(), rotated);
+        for bad in [serde_json::json!(42), serde_json::json!("short"), serde_json::Value::Null] {
+            std::fs::write(&p, serde_json::to_vec(&serde_json::json!({"apiToken":bad,"port":9000})).unwrap()).unwrap();
+            let recovered = SettingsStore::load(p.clone()).get();
+            assert_eq!(recovered.port, 9000);
+            assert_eq!(recovered.api_token.len(), 64);
+            assert_eq!(SettingsStore::load(p.clone()).get(), recovered);
+        }
+        std::fs::write(&p, serde_json::to_vec(&serde_json::json!({"apiToken":first.api_token,"port":"bad"})).unwrap()).unwrap();
+        assert_eq!(SettingsStore::load(p).get().api_token, first.api_token);
     }
 
     #[test] fn missing_file_gives_defaults() {
@@ -547,7 +625,7 @@ mod tests {
     }
     #[test] fn valid_current_file_is_not_rewritten_but_migration_is_marked_in_memory() {
         let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
-        let bytes = br#"{ "trackKeysMigrated": true, "port": 9000, "trackOffsetsMs": {"artist|song":123}, "hiddenTracks":["artist|song"], "romanize":{"enabled":true} }"#;
+        let bytes = br#"{ "apiToken":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "trackKeysMigrated": true, "port": 9000, "trackOffsetsMs": {"artist|song":123}, "hiddenTracks":["artist|song"], "romanize":{"enabled":true} }"#;
         let mut expected: Settings = serde_json::from_slice(bytes).unwrap();
         expected.nested_bracket_keys_version = 1;
         std::fs::write(&p, bytes).unwrap();
@@ -663,7 +741,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
         std::fs::write(&p, "{not json").unwrap();
         let s = SettingsStore::load(p.clone()).get();
-        assert_eq!(s, Settings::default());
+        assert_eq!(s, Settings { api_token: s.api_token.clone(), ..Settings::default() });
         assert_eq!(std::fs::read_to_string(d.path().join("settings.json.bak")).unwrap(), "{not json");
     }
     #[test] fn offset_clamped() {
@@ -708,4 +786,81 @@ mod tests {
         assert_eq!(json["nudgeLaterHotkey"], "Ctrl+Alt+F8");
         assert_eq!(SettingsStore::load(p).get(), saved);
     }
+    #[test] fn custom_css_defaults_and_roundtrips_per_layout() {
+        let defaults: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.styles.focus.custom_css, "");
+        assert_eq!(defaults.styles.widget.custom_css, "");
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.json");
+        let store = SettingsStore::load(path.clone());
+        let saved = store.update(|s| {
+            s.styles.focus.custom_css = ".om-line { color: red }".into();
+            s.styles.widget.custom_css = ".om-word { letter-spacing: 1px }".into();
+        }).unwrap();
+        assert_eq!(SettingsStore::load(path).get(), saved);
+    }
+
+    #[test] fn custom_css_invalid_or_oversized_salvaged_per_field() {
+        for bad in [serde_json::json!("x".repeat(MAX_CUSTOM_CSS_BYTES + 1)),
+                    serde_json::json!("é".repeat(MAX_CUSTOM_CSS_BYTES / 2 + 1)),
+                    serde_json::json!(42), serde_json::json!(null), serde_json::json!({})] {
+            let json = serde_json::json!({"styles": {
+                "focus": {"customCss": bad, "fontSizePx": 60, "effect": "outline", "karaoke": "words"},
+                "widget": {"customCss": "/* kept */", "fontSizePx": 35}
+            }});
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join("settings.json");
+            std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+            let saved = SettingsStore::load(path).get();
+            assert_eq!(saved.styles.focus.custom_css, "");
+            assert_eq!(saved.styles.focus.font_size_px, 60);
+            assert_eq!(saved.styles.focus.effect, TextEffect::Outline);
+            assert_eq!(saved.styles.focus.karaoke, Karaoke::Words);
+            assert_eq!(saved.styles.widget.custom_css, "/* kept */");
+            assert_eq!(saved.styles.widget.font_size_px, 35);
+            let mut corrupt = json;
+            corrupt["port"] = serde_json::json!("bad");
+            let recovered = salvage_settings(&serde_json::to_vec(&corrupt).unwrap()).unwrap();
+            assert_eq!(recovered.styles, saved.styles);
+        }
+    }
+
+    #[test] fn custom_css_byte_cap_applies_to_updates() {
+        let d = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(d.path().join("settings.json"));
+        let saved = store.update(|s| s.styles.focus.custom_css = "x".repeat(MAX_CUSTOM_CSS_BYTES)).unwrap();
+        assert_eq!(saved.styles.focus.custom_css.len(), MAX_CUSTOM_CSS_BYTES);
+        let saved = store.update(|s| {
+            s.styles.focus.custom_css.push('x');
+            s.styles.focus.font_size_px = 60;
+        }).unwrap();
+        assert!(saved.styles.focus.custom_css.is_empty());
+        assert_eq!(saved.styles.focus.font_size_px, 60);
+    }
+
+    #[test] fn karaoke_defaults_roundtrips_and_salvages_per_field() {
+        let defaults: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.styles.focus.karaoke, Karaoke::Off);
+        assert_eq!(defaults.styles.widget.karaoke, Karaoke::Off);
+        for mode in [Karaoke::Off, Karaoke::Words, Karaoke::Estimated] {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join("settings.json");
+            let store = SettingsStore::load(path.clone());
+            let saved = store.update(|s| s.styles.widget.karaoke = mode).unwrap();
+            assert_eq!(SettingsStore::load(path).get(), saved);
+        }
+        for bad in [serde_json::json!("future"), serde_json::json!(5), serde_json::json!(null)] {
+            let json = serde_json::json!({"port":"bad","styles":{
+                "focus":{"karaoke":bad,"fontSizePx":60,"effect":"outline"},
+                "widget":{"karaoke":"estimated","fontSizePx":35}
+            }});
+            let saved = salvage_settings(&serde_json::to_vec(&json).unwrap()).unwrap();
+            assert_eq!(saved.styles.focus.karaoke, Karaoke::Off);
+            assert_eq!(saved.styles.focus.font_size_px, 60);
+            assert_eq!(saved.styles.focus.effect, TextEffect::Outline);
+            assert_eq!(saved.styles.widget.karaoke, Karaoke::Estimated);
+            assert_eq!(saved.styles.widget.font_size_px, 35);
+        }
+    }
+
 }

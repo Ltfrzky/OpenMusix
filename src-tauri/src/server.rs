@@ -10,7 +10,7 @@ use axum::{
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Semaphore};
 
 #[derive(RustEmbed)]
 #[folder = "../dist"]
@@ -55,6 +55,7 @@ struct AppState {
     hub: Arc<Hub>,
     oauth: Arc<dyn OAuthCallback>,
     port: u16,
+    api_slots: Arc<Semaphore>,
 }
 
 /// Public name that always resolves to 127.0.0.1. TikTok LIVE Studio refuses `localhost` and raw IPs
@@ -91,22 +92,34 @@ async fn guard_host(State(st): State<AppState>, req: axum::extract::Request, nex
     next.run(req).await
 }
 
-fn embedded(path: &str) -> Response {
+/// `authority` is the Host validated by guard_host, including the serving port.
+/// Spotify cover art is a remote `i.scdn.co` URL passed through unchanged, so it is the
+/// only remote image origin allowed.
+fn overlay_csp(authority: &str) -> String {
+    format!("default-src 'self'; img-src 'self' data: https://i.scdn.co; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws://{authority}; base-uri 'none'; object-src 'none'")
+}
+
+fn embedded(path: &str, authority: &str) -> Response {
     match Assets::get(path) {
         Some(f) => {
             let mime = mime_guess::from_path(path).first_or_octet_stream();
-            ([(header::CONTENT_TYPE, mime.as_ref().to_string())], f.data.into_owned()).into_response()
+            let mut response = ([(header::CONTENT_TYPE, mime.as_ref().to_string())], f.data.into_owned()).into_response();
+            if mime == mime_guess::mime::TEXT_HTML {
+                response.headers_mut().insert(header::CONTENT_SECURITY_POLICY,
+                    overlay_csp(authority).parse().expect("validated serving authority"));
+            }
+            response
         }
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
-async fn overlay() -> Response {
-    embedded("overlay.html")
+async fn overlay(headers: axum::http::HeaderMap) -> Response {
+    embedded("overlay.html", headers[header::HOST].to_str().expect("validated host"))
 }
 
-async fn asset(Path(p): Path<String>) -> Response {
-    embedded(&format!("assets/{p}"))
+async fn asset(Path(p): Path<String>, headers: axum::http::HeaderMap) -> Response {
+    embedded(&format!("assets/{p}"), headers[header::HOST].to_str().expect("validated host"))
 }
 
 async fn art(State(st): State<AppState>, Path(key): Path<String>) -> Response {
@@ -139,22 +152,29 @@ async fn nowplaying_text(State(st): State<AppState>) -> Response {
 }
 
 /// Select the lyric at the overlay's effective position, without clock easing.
-fn current_line(snapshot: &crate::hub::Snapshot, now_ms: i64) -> String {
+pub(crate) fn current_line_index(snapshot: &crate::hub::Snapshot, now_ms: i64) -> Option<usize> {
     use crate::lyrics::LyricsStatus;
     use crate::model::LyricsResult;
-    if snapshot.lyrics_hidden { return String::new(); }
-    let Some(np) = &snapshot.now_playing else { return String::new() };
-    let LyricsStatus::Ready(LyricsResult::Synced(lines)) = &snapshot.lyrics else {
-        return String::new();
-    };
+    if snapshot.lyrics_hidden { return None; }
+    snapshot.now_playing.as_ref()?;
+    let LyricsStatus::Ready(LyricsResult::Synced(lines)) = &snapshot.lyrics else { return None; };
+    let position = playback_position(snapshot, now_ms)?
+        + i128::from(snapshot.global_offset_ms) + i128::from(snapshot.track_offset_ms);
+    lines.iter().rposition(|line| i128::from(line.time_ms) <= position)
+}
+
+pub(crate) fn playback_position(snapshot: &crate::hub::Snapshot, now_ms: i64) -> Option<i128> {
+    let np = snapshot.now_playing.as_ref()?;
     let elapsed = if np.is_playing {
         (i128::from(now_ms) - i128::from(np.sampled_at)).max(0)
     } else { 0 };
-    let position = i128::from(np.position_ms) + elapsed
-        + i128::from(snapshot.global_offset_ms) + i128::from(snapshot.track_offset_ms);
-    lines.iter().rev().find(|line| i128::from(line.time_ms) <= position)
-        .map(|line| line.text.split_whitespace().collect::<Vec<_>>().join(" "))
-        .unwrap_or_default()
+    Some(i128::from(np.position_ms) + elapsed)
+}
+
+fn current_line(snapshot: &crate::hub::Snapshot, now_ms: i64) -> String {
+    let Some(index) = current_line_index(snapshot, now_ms) else { return String::new(); };
+    let crate::lyrics::LyricsStatus::Ready(crate::model::LyricsResult::Synced(lines)) = &snapshot.lyrics else { return String::new(); };
+    lines[index].text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 async fn currentline_text(State(st): State<AppState>) -> Response {
@@ -202,6 +222,29 @@ async fn ws(State(st): State<AppState>, headers: axum::http::HeaderMap, up: WebS
     up.on_upgrade(move |socket| pump(socket, st.hub))
 }
 
+#[derive(Deserialize)]
+struct ApiQuery { token: Option<String> }
+
+async fn api_ws(State(st): State<AppState>, headers: axum::http::HeaderMap, Query(query): Query<ApiQuery>, up: WebSocketUpgrade) -> Response {
+    let auth = match query.token.as_deref().filter(|token| !token.is_empty()) {
+        Some(token) => match st.hub.authenticate_api_token(token) {
+            Some(rx) => Some(rx),
+            None => return StatusCode::FORBIDDEN.into_response(),
+        },
+        None if headers.contains_key(header::ORIGIN) => return StatusCode::FORBIDDEN.into_response(),
+        None => None,
+    };
+    let Ok(permit) = st.api_slots.clone().try_acquire_owned() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    up.max_message_size(4096).max_frame_size(4096).write_buffer_size(0)
+        .max_write_buffer_size(crate::api_ws::MAX_EVENT_BYTES + 1024)
+        .on_upgrade(move |socket| async move {
+            let _permit = permit;
+            crate::api_ws::pump(socket, st.hub, format!("http://127.0.0.1:{}", st.port), auth).await;
+        })
+}
+
 async fn pump(mut socket: WebSocket, hub: Arc<Hub>) {
     let mut rx = hub.subscribe();
     let first = frame(&rx.borrow_and_update());
@@ -226,13 +269,14 @@ async fn pump(mut socket: WebSocket, hub: Arc<Hub>) {
 }
 
 pub fn router(hub: Arc<Hub>, oauth: Arc<dyn OAuthCallback>, port: u16) -> Router {
-    let state = AppState { hub, oauth, port };
+    let state = AppState { hub, oauth, port, api_slots: Arc::new(Semaphore::new(32)) };
     Router::new()
         .route("/", get(|| async { Redirect::temporary("/overlay") }))
         .route("/overlay", get(overlay))
         .route("/assets/{*path}", get(asset))
         .route("/art/{key}", get(art))
         .route("/ws", get(ws))
+        .route("/api/v1/ws", get(api_ws))
         .route("/nowplaying.txt", get(nowplaying_text))
         .route("/api/nowplaying", get(nowplaying_json))
         .route("/currentline.txt", get(currentline_text))
@@ -286,6 +330,143 @@ mod tests {
     use futures_util::StreamExt;
     use std::sync::Arc;
     use tokio_tungstenite::tungstenite::Message as TMsg;
+
+    #[tokio::test]
+    async fn public_api_auth_host_rotation_and_initial_events() {
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
+        let (hub, port, _sd) = boot().await;
+        hub.set_api_token("a".repeat(64));
+        let mut snapshot = synced_snapshot();
+        snapshot.now_playing.as_mut().unwrap().is_playing = false;
+        hub.modify(|s| *s = snapshot);
+        for (origin, token, host, allowed) in [
+            (None, "", false, true),
+            (Some("https://foreign.example"), "", false, false),
+            (Some("https://foreign.example"), "wrong", false, false),
+            (Some("http://tauri.localhost"), "", false, false),
+            (Some("null"), "a", false, true),
+            (Some("https://foreign.example"), "a", false, true),
+            (None, "", true, false),
+        ] {
+            let token = if token == "a" { "a".repeat(64) } else { token.into() };
+            let mut req = format!("ws://127.0.0.1:{port}/api/v1/ws?token={token}").into_client_request().unwrap();
+            if let Some(origin) = origin { req.headers_mut().insert("origin", origin.parse().unwrap()); }
+            if host { req.headers_mut().insert("host", "evil.example".parse().unwrap()); }
+            let result = tokio_tungstenite::connect_async(req).await;
+            if allowed {
+                let (mut ws, _) = result.unwrap();
+                for expected in ["hello", "track", "playback", "lyrics"] {
+                    assert_eq!(next_json(&mut ws).await["type"], expected);
+                }
+            } else {
+                match result { Err(Error::Http(response)) => assert_eq!(response.status(), 403), _ => panic!("expected 403") }
+            }
+        }
+        hub.set_api_token("b".repeat(64));
+        let mut req = format!("ws://127.0.0.1:{port}/api/v1/ws?token={}", "a".repeat(64)).into_client_request().unwrap();
+        req.headers_mut().insert("origin", "https://foreign.example".parse().unwrap());
+        assert!(matches!(tokio_tungstenite::connect_async(req).await, Err(Error::Http(r)) if r.status() == 403));
+        let mut req = format!("ws://127.0.0.1:{port}/api/v1/ws?token={}", "b".repeat(64)).into_client_request().unwrap();
+        req.headers_mut().insert("origin", "https://foreign.example".parse().unwrap());
+        assert!(tokio_tungstenite::connect_async(req).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn public_api_connection_limit_rejects_33rd_and_releases_disconnected_slot() {
+        use tokio_tungstenite::tungstenite::Error;
+        let (_hub, port, _sd) = boot().await;
+        let url = format!("ws://127.0.0.1:{port}/api/v1/ws");
+        let mut sockets = Vec::new();
+        for _ in 0..32 {
+            let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+            assert_eq!(next_json(&mut ws).await["type"], "hello");
+            sockets.push(ws);
+        }
+        assert!(matches!(tokio_tungstenite::connect_async(&url).await, Err(Error::Http(r)) if r.status() == 503));
+        let (mut internal, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws")).await.unwrap();
+        assert_eq!(next_json(&mut internal).await["type"], "snapshot");
+        sockets.pop().unwrap().close(None).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                match tokio_tungstenite::connect_async(&url).await {
+                    Ok((mut ws, _)) => { assert_eq!(next_json(&mut ws).await["type"], "hello"); break; }
+                    Err(Error::Http(r)) if r.status() == 503 => tokio::task::yield_now().await,
+                    _ => panic!("unexpected connection failure"),
+                }
+            }
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn public_api_rotation_closes_token_clients_but_keeps_tokenless_clients() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let (hub, port, _sd) = boot().await;
+        hub.set_api_token("a".repeat(64));
+        let url = format!("ws://127.0.0.1:{port}/api/v1/ws");
+        let mut authenticated = Vec::new();
+        for origin in [None, Some("https://foreign.example")] {
+            let mut req = format!("{url}?token={}", "a".repeat(64)).into_client_request().unwrap();
+            if let Some(origin) = origin { req.headers_mut().insert("origin", origin.parse().unwrap()); }
+            let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+            assert_eq!(next_json(&mut ws).await["type"], "hello");
+            assert_eq!(next_json(&mut ws).await["type"], "idle");
+            authenticated.push(ws);
+        }
+        let (mut tokenless, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        next_json(&mut tokenless).await;
+        next_json(&mut tokenless).await;
+        hub.set_api_token("b".repeat(64));
+        for mut ws in authenticated {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(2), ws.next()).await.unwrap();
+            assert!(matches!(frame, Some(Ok(TMsg::Close(_)))));
+        }
+        hub.modify(|s| *s = synced_snapshot());
+        assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(2), next_json(&mut tokenless)).await.unwrap()["type"], "track");
+    }
+
+    #[tokio::test]
+    async fn public_api_oversized_event_closes_instead_of_buffering() {
+        let (hub, port, _sd) = boot().await;
+        let mut snapshot = synced_snapshot();
+        snapshot.lyrics = crate::lyrics::LyricsStatus::Ready(crate::model::LyricsResult::PlainOnly("x".repeat(crate::api_ws::MAX_EVENT_BYTES)));
+        hub.modify(|s| *s = snapshot);
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/api/v1/ws")).await.unwrap();
+        for expected in ["hello", "track", "playback"] { assert_eq!(next_json(&mut ws).await["type"], expected); }
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(2), ws.next()).await.unwrap();
+        assert!(!matches!(closed, Some(Ok(TMsg::Text(_)))));
+    }
+
+    #[tokio::test]
+    async fn public_api_timer_seek_pause_offset_hide_idle_and_read_only() {
+        use std::time::Duration;
+        use futures_util::SinkExt;
+        let (hub, port, _sd) = boot().await;
+        let mut s = synced_snapshot();
+        if let crate::lyrics::LyricsStatus::Ready(crate::model::LyricsResult::Synced(lines)) = &mut s.lyrics {
+            lines[0].time_ms = 100; lines[1].time_ms = 500;
+        }
+        s.now_playing.as_mut().unwrap().sampled_at = crate::playback::system::now_unix_ms();
+        hub.modify(|snap| *snap = s);
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/api/v1/ws")).await.unwrap();
+        for expected in ["hello", "track", "playback", "lyrics", "line"] {
+            let event = tokio::time::timeout(Duration::from_secs(2), next_json(&mut ws)).await.unwrap();
+            assert_eq!(event["type"], expected);
+        }
+        hub.modify(|s| { let np = s.now_playing.as_mut().unwrap(); np.is_playing = false; np.position_ms = 0; });
+        assert_eq!(next_json(&mut ws).await["type"], "playback");
+        assert!(tokio::time::timeout(Duration::from_millis(550), ws.next()).await.is_err());
+        hub.modify(|s| s.global_offset_ms = 500);
+        assert_eq!(next_json(&mut ws).await["type"], "lyrics");
+        assert_eq!(next_json(&mut ws).await["index"], 1);
+        hub.modify(|s| s.lyrics_hidden = true);
+        assert_eq!(next_json(&mut ws).await["kind"], "hidden");
+        assert!(tokio::time::timeout(Duration::from_millis(50), ws.next()).await.is_err());
+        hub.modify(|s| s.now_playing = None);
+        assert_eq!(next_json(&mut ws).await["type"], "idle");
+        ws.send(TMsg::Text("{\"type\":\"play\"}".into())).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(2), ws.next()).await.is_ok());
+        assert!(hub.current().now_playing.is_none());
+    }
 
     #[test]
     fn bind_errors_distinguish_permissions_from_busy_ports() {
@@ -363,6 +544,60 @@ mod tests {
         let r = reqwest::get(format!("http://127.0.0.1:{port}/overlay")).await.unwrap();
         assert_eq!(r.status(), 200);
         assert!(r.text().await.unwrap().contains("<div id=\"app\""));
+    }
+
+    #[tokio::test]
+    async fn overlay_csp_restricts_resources_and_websocket_to_serving_host() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let (hub, port, _sd) = boot().await;
+        let client = reqwest::Client::new();
+        let art = crate::playback::system::art_from_bytes(b"\x89PNG\r\n\x1a\n".to_vec(), "image/png").unwrap();
+        let art_path = format!("/art/{}", art.key);
+        hub.set_art(Some(art));
+        let font = Assets::iter().find(|path| path.ends_with(".woff2")).unwrap();
+        let scripts = regex::Regex::new(r"(?s)<script\b([^>]*)>(.*?)</script>").unwrap();
+        let src = regex::Regex::new(r#"\bsrc="(/assets/[^" ]+)""#).unwrap();
+        let css = regex::Regex::new(r#"href="(/assets/[^" ]+\.css)""#).unwrap();
+        for name in ["127.0.0.1", "localhost", LOOPBACK_DOMAIN] {
+            let authority = format!("{name}:{port}");
+            let response = client.get(format!("http://127.0.0.1:{port}/overlay"))
+                .header(header::HOST, &authority).send().await.unwrap();
+            assert_eq!(response.status(), 200);
+            let expected = format!("default-src 'self'; img-src 'self' data: https://i.scdn.co; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws://{authority}; base-uri 'none'; object-src 'none'");
+            assert_eq!(response.headers()[header::CONTENT_SECURITY_POLICY], expected);
+            let html = response.text().await.unwrap();
+            let tags: Vec<_> = scripts.captures_iter(&html).collect();
+            assert!(!tags.is_empty());
+            for script in tags {
+                assert!(script[2].trim().is_empty(), "CSP forbids inline scripts");
+                let captures = src.captures(&script[1]).expect("same-origin external script");
+                let path = &captures[1];
+                let response = client.get(format!("http://127.0.0.1:{port}{path}"))
+                    .header(header::HOST, &authority).send().await.unwrap();
+                assert_eq!(response.status(), 200);
+            }
+            assert!(css.is_match(&html));
+            for path in css.captures_iter(&html).map(|cap| cap[1].to_string())
+                .chain([format!("/{font}"), art_path.clone()]) {
+                let response = client.get(format!("http://127.0.0.1:{port}{path}"))
+                    .header(header::HOST, &authority).send().await.unwrap();
+                assert_eq!(response.status(), 200, "same-origin asset: {path}");
+            }
+            let mut request = format!("ws://127.0.0.1:{port}/ws").into_client_request().unwrap();
+            request.headers_mut().insert(header::HOST, authority.parse().unwrap());
+            request.headers_mut().insert(header::ORIGIN, format!("http://{authority}").parse().unwrap());
+            let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+            assert_eq!(next_json(&mut socket).await["type"], "snapshot");
+        }
+    }
+
+    #[test]
+    fn overlay_csp_supports_bare_port_80_authorities_and_embedded_html() {
+        for authority in own_authorities(80) {
+            let response = embedded("overlay.html", &authority);
+            assert_eq!(response.headers()[header::CONTENT_SECURITY_POLICY], overlay_csp(&authority));
+            assert!(overlay_csp(&authority).contains(&format!("connect-src 'self' ws://{authority};")));
+        }
     }
 
     async fn ws_with_origin(port: u16, origin: &str) -> bool {
@@ -451,8 +686,8 @@ mod tests {
                 is_playing: true, source: Source::System,
             }),
             lyrics: LyricsStatus::Ready(LyricsResult::Synced(vec![
-                LyricLine { time_ms: 1000, text: "First".into() },
-                LyricLine { time_ms: 2000, text: " Second\n line\t here ".into() },
+                LyricLine { time_ms: 1000, text: "First".into(), words: vec![] },
+                LyricLine { time_ms: 2000, text: " Second\n line\t here ".into(), words: vec![] },
             ])),
             ..Default::default()
         }

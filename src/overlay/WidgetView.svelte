@@ -5,6 +5,7 @@
   let {
     lines,
     index,
+    positionMs = 0,
     style,
     track,
     message,
@@ -15,6 +16,7 @@
   }: {
     lines: LyricLine[];
     index: number;
+    positionMs?: number;
     style: Style;
     track: Track;
     message: string | null;
@@ -45,7 +47,9 @@
       <!-- Keyed by absolute line index: lines already on screen stay put, only the new one enters. -->
       {#each visible as line, i (start + i)}
         <p class="om-line" class:current={i === 0 && index >= 0}>
-          <RomanText text={line.text || "♪"} roman={roman?.[start + i] ?? null} {display} />
+          <RomanText text={line.text || "♪"} roman={roman?.[start + i] ?? null} {display}
+            {line} karaoke={start + i === index ? style.karaoke : "off"} {positionMs}
+            endMs={lines[start + i + 1]?.timeMs ?? track.durationMs} />
         </p>
       {/each}
     </div>

@@ -1,5 +1,5 @@
 //! LRC parser: `[mm:ss.xx]` stamps (several per line), `[offset:±ms]`, metadata tags dropped.
-use crate::model::LyricLine;
+use crate::model::{LyricLine, LyricWord};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -30,10 +30,14 @@ fn parse_stamp(tag: &str) -> Option<u64> {
     min.checked_mul(60_000)?.checked_add(sec * 1000 + frac_ms)
 }
 
+fn shift_time(time_ms: u64, delta: i128) -> u64 {
+    (i128::from(time_ms) + delta).clamp(0, i128::from(u64::MAX)) as u64
+}
+
 /// Parse LRC text into time-sorted lines. Returns empty when no timed line exists.
 pub fn parse_lrc(src: &str) -> Vec<LyricLine> {
     let mut offset_ms: i64 = 0;
-    let mut raw: Vec<(u64, String)> = Vec::new();
+    let mut raw: Vec<LyricLine> = Vec::new();
     for line in src.trim_start_matches('\u{feff}').lines() {
         let mut rest = line.trim_end_matches('\r').trim_start();
         let mut stamps = Vec::new();
@@ -48,15 +52,47 @@ pub fn parse_lrc(src: &str) -> Vec<LyricLine> {
                 }
             rest = &stripped[end + 1..];
         }
-        let text = WORD_STAMPS.replace_all(rest, "").trim().to_string();
+        let rest = rest.trim();
+        let marks: Vec<_> = WORD_STAMPS.find_iter(rest)
+            .filter_map(|m| parse_stamp(&rest[m.start() + 1..m.end() - 1]).map(|t| (m, t)))
+            .collect();
+        let mut words = Vec::new();
+        if let Some((first, _)) = marks.first() {
+            if first.start() > 0 {
+                words.push(LyricWord { time_ms: stamps.first().copied().unwrap_or(0), text: rest[..first.start()].into() });
+            }
+            for (i, (mark, time_ms)) in marks.iter().enumerate() {
+                let end = marks.get(i + 1).map_or(rest.len(), |(m, _)| m.start());
+                words.push(LyricWord { time_ms: *time_ms, text: rest[mark.end()..end].into() });
+            }
+        }
+        for word in &mut words {
+            word.text = word.text.trim_start().to_string();
+            if !word.text.is_empty() { break; }
+        }
+        for word in words.iter_mut().rev() {
+            word.text = word.text.trim_end().to_string();
+            if !word.text.is_empty() { break; }
+        }
+        let text = if words.is_empty() { rest.to_string() } else {
+            words.iter().map(|w| w.text.as_str()).collect::<String>()
+        };
+        // Word stamps are absolute; repeated line stamps repeat their relative timing.
+        let first = stamps.first().copied().unwrap_or(0);
         for t in stamps {
-            raw.push((t, text.clone()));
+            let delta = i128::from(t) - i128::from(first);
+            raw.push(LyricLine { time_ms: t, text: text.clone(), words: words.iter().map(|w| LyricWord {
+                time_ms: shift_time(w.time_ms, delta), text: w.text.clone(),
+            }).collect() });
         }
     }
-    let mut out: Vec<LyricLine> = raw
-        .into_iter()
-        .map(|(t, text)| LyricLine { time_ms: (t as i64 - offset_ms).max(0) as u64, text })
-        .collect();
+    let mut out = raw;
+    for line in &mut out {
+        line.time_ms = shift_time(line.time_ms, -i128::from(offset_ms));
+        for word in &mut line.words {
+            word.time_ms = shift_time(word.time_ms, -i128::from(offset_ms));
+        }
+    }
     out.sort_by_key(|l| l.time_ms);
     out
 }
@@ -64,7 +100,7 @@ pub fn parse_lrc(src: &str) -> Vec<LyricLine> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn ll(t: u64, s: &str) -> LyricLine { LyricLine { time_ms: t, text: s.into() } }
+    fn ll(t: u64, s: &str) -> LyricLine { LyricLine { time_ms: t, text: s.into(), words: vec![] } }
 
     #[test] fn basic() { assert_eq!(parse_lrc("[00:12.34]Hello\n[01:02.5]World"), vec![ll(12340, "Hello"), ll(62500, "World")]); }
     #[test] fn three_digit_ms_and_no_fraction() { assert_eq!(parse_lrc("[00:01.234]a\n[00:02]b")[0].time_ms, 1234); assert_eq!(parse_lrc("[00:02]b")[0].time_ms, 2000); }
@@ -88,7 +124,37 @@ mod tests {
 
     #[test] fn enhanced_lrc() {
         assert_eq!(parse_lrc("[00:12.3456]a"), vec![ll(12345, "a")]);
-        assert_eq!(parse_lrc("[00:12]<00:12.00>Hello <00:12.50>world <literal>"), vec![ll(12000, "Hello world <literal>")]);
+        assert_eq!(parse_lrc("[00:12]<00:12.00>Hello <00:12.50>world <literal>")[0].text, "Hello world <literal>");
         assert_eq!(parse_lrc("[OFFSET:+500]\n[00:10]x"), vec![ll(9500, "x")]);
     }
+    #[test] fn word_times_text_and_offsets() {
+        let lines = parse_lrc("[00:12.00]<00:12.00>Hel<00:12.40>lo");
+        assert_eq!(lines[0].text, "Hello");
+        assert_eq!(serde_json::to_value(&lines[0]).unwrap(), serde_json::json!({
+            "timeMs":12000,"text":"Hello","words":[{"timeMs":12000,"text":"Hel"},{"timeMs":12400,"text":"lo"}]
+        }));
+        let shifted = parse_lrc("[offset:+500]\n[00:12]<00:12>Hel<00:12.40>lo");
+        assert_eq!(serde_json::to_value(&shifted[0]).unwrap()["words"][0]["timeMs"], 11500);
+        assert_eq!(serde_json::to_value(&parse_lrc("[00:01]plain")[0]).unwrap(), serde_json::json!({"timeMs":1000,"text":"plain"}));
+    }
+
+    #[test] fn word_spacing_prefix_end_marker_and_repeated_lines() {
+        let lines = parse_lrc("[00:12][00:32]  Intro <00:12.40>Hello <00:13>world  <00:14>");
+        assert_eq!(lines[0].text, "Intro Hello world");
+        assert_eq!(parse_lrc("[00:12]<00:12> <00:13> hello <00:14> <00:15>")[0].text, "hello");
+        assert_eq!(lines[0].words.iter().map(|w| w.text.as_str()).collect::<String>(), lines[0].text);
+        assert_eq!(lines[0].words.last().unwrap(), &LyricWord { time_ms: 14000, text: "".into() });
+        assert_eq!(lines[1].words[1].time_ms, 32400);
+        assert_eq!(parse_lrc("[offset:-500]\n[00:01]<00:01>x")[0].words[0].time_ms, 1500);
+        assert_eq!(parse_lrc("[offset:+5000]\n[00:01]<00:01>x")[0].words[0].time_ms, 0);
+        assert_eq!(parse_lrc("[00:01]<999999999999999999999:00>x")[0].text, "<999999999999999999999:00>x");
+    }
+
+    #[test] fn legacy_json_and_empty_words_remain_compatible() {
+        let old = serde_json::json!({"timeMs":1000,"text":"old"});
+        let line: LyricLine = serde_json::from_value(old.clone()).unwrap();
+        assert!(line.words.is_empty());
+        assert_eq!(serde_json::to_value(line).unwrap(), old);
+    }
+
 }

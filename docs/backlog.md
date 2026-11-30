@@ -530,39 +530,40 @@ Audit of `feat/improvement-loop-2` @ `ce6ccee` (2026-11-30), after Sprints 1–6
   - Router test in the existing `server` style: after `hub.set_art` with a PNG, `/art/{key}` returns `image/png` and `x-content-type-options: nosniff`; unknown keys still return 404.
   - Existing `system`, `server` and Linux/macOS parser tests pass.
 
-## Feature backlog (unscheduled)
+## Sprint 8
 
-Added 2026-11-30 after a review of similar projects (obs-spotify-lyrics, LyricDisplay, lyrsync, OSD Lyrics, Chorus). These items are not yet assigned to a sprint, so they have no Files column yet. Each needs a short design pass before it is split into sprint-sized work.
+Planned 2026-11-30 from a review of similar projects (obs-spotify-lyrics, LyricDisplay, lyrsync, OSD Lyrics, Chorus). Every item is covered by `cargo test` or Vitest and needs no real player, OBS or network. All three items edit `settings.rs` and the overlay, so run them one after the other in the order below: F-10 first, because F-8's stable class list and F-9's `lyrics` event both include its word spans. **RISKY** items need the extra review pass. F-9 and F-10 are effort L; split either into two commits (backend, then overlay or panel) if it doesn't fit one loop iteration. The open questions from planning are decided under each item.
 
-| ID | Title | Type | Pri | Effort | Risk |
-|----|-------|------|-----|--------|------|
-| F-8 | Custom CSS for the overlay | Feature | P2 | M | RISKY |
-| F-9 | Public, documented WebSocket API | Feature | P2 | L | RISKY |
-| F-10 | Word-level karaoke highlighting | Feature | P2 | L | |
+| ID | Title | Type | Pri | Effort | Risk | Files |
+|----|-------|------|-----|--------|------|-------|
+| F-10 | Word-level karaoke highlighting | Feature | P2 | L | | `lrc.rs`, `model.rs`, `lyrics/export.rs`, `settings.rs`, `overlay/FocusView.svelte`, `overlay/WidgetView.svelte`, `overlay/styleVars.ts`, `panel/StyleEditor.svelte` |
+| F-8 | Custom CSS for the overlay | Feature | P2 | M | RISKY | `settings.rs`, `overlay/OverlayApp.svelte`, `overlay/Overlay.svelte`, `panel/StyleEditor.svelte`, `README.md` |
+| F-9 | Public, documented WebSocket API | Feature | P2 | L | RISKY | `server.rs`, `api_ws.rs` (new), `settings.rs`, `panel/SettingsView.svelte`, `panel/ObsUrl.svelte`, `docs/websocket-api.md` (new), `README.md` |
 
-### F-8 · Custom CSS for the overlay — **RISKY** (user content injected into the overlay)
+### F-8 · Done · Sprint 8 · Custom CSS for the overlay — **RISKY** (user content injected into the overlay)
 - **Type:** Feature · **Priority:** P2 · **Effort:** M · **Risk:** RISKY: user-supplied text reaches the overlay page
 - **Seen in:** obs-spotify-lyrics: a "Simple" variables view plus a "Custom CSS" view with a live preview.
 - **Rationale:** The StyleEditor offers fixed fields (`Style` in `src-tauri/src/settings.rs`: font, size, three colours, effect, align, line count, art, background). Streamers who want their own animations, shadows, spacing or brand fonts can't get them. OBS's per-source "Custom CSS" box works only in OBS. TikTok LIVE Studio's Link source and the floating window have no such box, and the CSS is lost when the source is recreated.
 - **Proposed change:** Add `customCss: string` per layout (`styles.focus` / `styles.widget`) with a size cap of about 32 KB, salvaged like the other style fields (I-10). The overlay injects it as the `textContent` of one `<style>` element after the built-in styles, never via `innerHTML`. Treat the overlay's class names and CSS variables (`.om-root`, `.om-line`, the active line, the romanization row, the `styleVars.ts` variables) as a stable public contract and list them in the README. In the panel, add a CSS text area under the StyleEditor, applied live to the Monitor preview, with a Reset button.
-- **Open questions:** Should `@import` and remote `url()` be allowed? They are harmless locally, but they leak the viewer's IP to the remote host and fail offline. Is there one CSS per layout, or one shared?
+- **Decided:** One CSS per layout (`styles.focus.customCss`, `styles.widget.customCss`), matching how every other style field works. `@import` rules and `url()` values pointing at `http:`/`https:` are removed before injection, and the panel shows a one-line note that they were dropped (remote fetches leak the viewer's IP and fail offline). `data:` URLs and local fonts still work.
 - **Acceptance criteria:**
+  - Vitest: `@import` and remote `url()` are stripped and reported; a `data:` URL is kept.
   - Vitest: CSS in the setting appears in a `<style>` element of the overlay; text containing `</style><script>` stays inert text; an empty setting adds nothing; changing it live updates the page without a reload.
   - Cargo tests: default is empty; round trip; an oversized value is truncated or rejected and the other style fields survive (the I-10 pattern).
   - README: a "Custom CSS" section listing the stable class names and variables, with one example.
 
-### F-9 · Public, documented WebSocket API — **RISKY** (HTTP / WebSocket surface)
+### F-9 · Done · Sprint 8 · Public, documented WebSocket API — **RISKY** (HTTP / WebSocket surface)
 - **Type:** Feature · **Priority:** P2 · **Effort:** L · **Risk:** RISKY: a new compatibility promise and a wider local network surface
 - **Seen in:** obs-spotify-lyrics (`WebSocket.md`), LyricDisplay (AsyncAPI spec).
 - **Rationale:** `/ws` (`src-tauri/src/server.rs:193`) pushes the full internal `Snapshot` as `{type:"snapshot", data}` on every change. Non-browser clients (no `Origin`) can already connect (`origin_allowed`, `server.rs:80`), but the format is undocumented, carries internal fields (styles, romanization, offsets), and can change at any time. Browser pages from other origins, such as a streamer's own overlay HTML or a Stream Deck or Streamer.bot web widget, are rejected. Tool builders are left with polling `/nowplaying.txt` and `/currentline.txt`, which lag behind line changes.
 - **Proposed change:** A separate versioned endpoint, e.g. `/api/v1/ws`, leaving `/ws` internal. It sends small typed events with the user's offsets already applied: `hello {version}`, `track {title, artist, album, durationMs, artUrl}`, `playback {isPlaying, positionMs, sampledAt}`, `lyrics {kind, lines[{timeMs, text}]}`, `line {index, text, startMs, endMs}`, and `idle`. Document it in `docs/websocket-api.md` (or an AsyncAPI file). Browser origins are allowed only when the user adds them in Settings, or with a per-install token in the URL that is shown in the panel and can be regenerated. Clients without an origin keep working as they do today. The API is read-only; any control messages are a later, separate item.
-- **Open questions:** Allow origins by list or by token (or both)? Should the server compute the `line` event, which needs a server-side clock, or only send timing so clients compute it?
+- **Decided:** Access is by token only for v1: a random per-install token in settings, passed as `?token=…`, shown in the panel with Copy and Regenerate. A browser origin with a valid token is accepted; clients without an origin need no token, as today. An origin list can come later. The server computes the `line` event, reusing F-7's `current_line` logic (`server.rs:142`) with a timer to the next line boundary, so bots don't need their own clock.
 - **Acceptance criteria:**
   - Cargo router tests: a client without an origin receives `hello`, then `track`, `playback` and `lyrics`; a foreign origin is rejected without the token and accepted with it; a wrong token gets 403; `/ws` behaviour is unchanged (existing origin tests pass).
   - Cargo tests on event building: offsets are applied to `line` and `lyrics` timings; a hidden-lyrics song sends `lyrics {kind:"hidden"}` and no `line` events; idle sends `idle`.
   - The doc file matches the serialized types (a test that serializes one of each event and compares it with the documented examples).
 
-### F-10 · Word-level karaoke highlighting
+### F-10 · Done · Sprint 8 · Word-level karaoke highlighting
 - **Type:** Feature · **Priority:** P2 · **Effort:** L · **Risk:** not risky (rendering plus parsing; line-level behaviour stays the default)
 - **Seen in:** lyrsync (Enhanced LRC word timers), OSD Lyrics (karaoke-style fill).
 - **Rationale:** The overlay highlights whole lines. Karaoke streams want the sung word, or a left-to-right fill, to move with the vocal. Today `parse_lrc` (`src-tauri/src/lrc.rs`) removes Enhanced LRC word stamps (`WORD_STAMPS`, added in I-5), so word timing in local files is thrown away. **Data limit:** LRCLIB serves line-level LRC only, so word timing will come from local `.lrc` files (and any future source that offers it). For other songs this has to fall back cleanly, or use an optional estimated fill that spreads each line evenly over its duration.
@@ -571,6 +572,49 @@ Added 2026-11-30 after a review of similar projects (obs-spotify-lyrics, LyricDi
   - Cargo tests: `[00:12.00]<00:12.00>Hel<00:12.40>lo` gives a line with text `Hello` and two words at 12000 and 12400 ms; a line without word stamps has no words; existing `lrc` tests pass; the offset tag shifts word times too; export round-trips word stamps.
   - Vitest with a fake clock: at 12.2 s the first word is active and the second isn't; `estimated` mode on a line without words fills it in proportion to time; `off` renders exactly as today.
   - Romanization "below" still aligns line by line (word spans affect only the original text row).
+
+## Sprint 9
+
+Audit of `feat/improvement-loop-4` @ `bd164d2` (2026-11-30), after Sprints 1–8 planning. Two read-only bug sweeps (backend and panel) produced 11 candidates; each was re-read against the code and only three survived (the rest need an IPC reply to be reordered or delayed past a human action, or a microsecond window, or lose nothing observable; see the verdict notes below). Every item is covered by `cargo test` or Vitest and needs no real player, OBS or network. B-21 and B-22 both edit `panel/SpotifySetup.svelte` and its test file, so run B-21 first and B-22 after it; I-18 touches only `roman/packs.rs` and can run at any point, but it is **RISKY** and gets the extra review pass, so it goes last. Not planned, with reasons: stale-cache overwrite after Reload (`lyrics/mod.rs:65`; both lookups ask LRCLIB seconds apart and store the same data), `artist|title` key collision on a `|` in a name (`normalize.rs:129`; needs two tracks whose swapped halves match), pack remove/install race (`roman/packs.rs:377`; the `remove` window is microseconds), stale romanization publish (`app.rs:64`; romanize runs in ms and the later refresh starts after the earlier one), Forget reply overwriting a newer hide (`panel/App.svelte:170`; needs a hide within the IPC latency of the Forget), and the two panel read-ordering races in `RomanizationSection.svelte` and `SpotifySetup.svelte` `refresh()` (need Tauri to deliver a reply after a later event).
+
+| ID | Title | Type | Pri | Effort | Risk | Files |
+|----|-------|------|-----|--------|------|-------|
+| B-21 | Pressing Connect twice opens two Spotify logins and invalidates the first | Bug | P2 | S | | `panel/SpotifySetup.svelte`, `panel/SpotifySetup.test.ts` |
+| B-22 | Changing an unrelated setting erases an unapplied port or Client ID | Bug | P2 | S | | `panel/SettingsView.svelte`, `panel/SpotifySetup.svelte`, `panel/SettingsView.test.ts`, `panel/SpotifySetup.test.ts` |
+| I-18 | Pack install: honour Cancel until the swap, and keep the old pack if the swap fails | Improvement | P2 | M | RISKY | `roman/packs.rs` |
+
+### B-21 · Sprint 9 · Pressing Connect twice opens two Spotify logins and invalidates the first
+- **Type:** Bug · **Priority:** P2 · **Effort:** S · **Risk:** not risky (panel state only; no backend change)
+- **Files:** `src/panel/SpotifySetup.svelte`, `src/panel/SpotifySetup.test.ts`
+- **Rationale:** `connect()` guards on `waiting` (`src/panel/SpotifySetup.svelte:47`), but `waiting` becomes true only after `await api.spotifyConnect()` returns (`:61-63`), and when the typed Client ID differs from the saved one an `await onSave(...)` comes first (`:55-59`). A double-click, or a held Enter key in the input (`:126`), therefore starts several calls. Each `spotify_connect` calls `SpotifyAuth::begin`, which overwrites the single pending login (`src-tauri/src/spotify_auth.rs:141-145`), and then opens a browser tab (`src-tauri/src/commands.rs:722-724`). The user ends up with two or more tabs; approving the first one fails with a state mismatch, and only the last tab can complete. The `connectAttempt` check (`:57`, `:62`) hides the earlier calls' results but does not stop them from running.
+- **Proposed change:** Add a `connecting` flag set synchronously at the top of `connect()` after the `waiting`/`destroyed` check, and cleared in a `finally` (also when the Client ID is invalid or the save fails). `connect()` returns at once while `connecting || waiting`. The button is `disabled={waiting || connecting}` and shows "Connecting…" while `connecting`. `clearWaiting()` and teardown also clear `connecting`. Keep the `connectAttempt` checks for late replies.
+- **Acceptance criteria:**
+  - Vitest (mocked `api.spotifyConnect` kept pending): calling Connect twice (two clicks, or click then Enter) results in exactly one `spotifyConnect` call; the button is disabled while it is pending.
+  - Vitest: with a Client ID that differs from the saved one, two quick clicks produce one `onSave` and one `spotifyConnect`.
+  - Vitest: after `spotifyConnect` rejects, the error shows and Connect works again (a second click makes a new call); an invalid Client ID shows its message and leaves Connect usable.
+  - Existing `SpotifySetup` tests (waiting, timeout, cancel, status event) pass.
+
+### B-22 · Sprint 9 · Changing an unrelated setting erases an unapplied port or Client ID
+- **Type:** Bug · **Priority:** P2 · **Effort:** S · **Risk:** not risky (panel input drafts only)
+- **Files:** `src/panel/SettingsView.svelte`, `src/panel/SpotifySetup.svelte`, `src/panel/SettingsView.test.ts`, `src/panel/SpotifySetup.test.ts`
+- **Rationale:** `$effect(() => { portDraft = settings.port; })` (`src/panel/SettingsView.svelte:41-43`) and `$effect(() => { clientId = settings.spotifyClientId ?? ""; })` (`src/panel/SpotifySetup.svelte:27-29`) read through the `settings` prop. `App.svelte` replaces the whole object on every edit and every save reply (`settings = { ...settings, ...patch }`, `src/panel/App.svelte:81`; `accept()`, `:89`), so both effects re-run on any change, such as ticking "Start at login" or a layout toggle, and reset the draft to the saved value. A user who has typed a new port but not pressed Apply, or pasted a Client ID before ticking another box, loses the text with no message.
+- **Proposed change:** Track the last value each draft was synchronised from (`syncedPort`, `syncedClientId`). The effect compares the primitive field with that value and assigns the draft only when the persisted value actually changed (for example after a save, a rollback, or a backend change). Updating the tracker alongside the draft keeps "Apply" and "Connect" working: after a successful save the persisted value equals the draft, so nothing visible changes. Do not alter the validation or save flow.
+- **Acceptance criteria:**
+  - Vitest (`SettingsView`): type a different port, rerender with a new `settings` object that changes only another field (for example `autostart`), and the input still shows the typed port; rerender with a new `settings.port` and the input follows it.
+  - Vitest (`SpotifySetup`): type a Client ID, rerender with a new `settings` object changing only `port` or another field, and the input keeps the text; rerender with a new `spotifyClientId` and the input follows it.
+  - Existing port-apply, port-rollback, Connect and `focusPort` tests pass unchanged.
+
+### I-18 · Sprint 9 · Pack install: honour Cancel until the swap, and keep the old pack if the swap fails — **RISKY** (data on disk, Windows file locks, install races)
+- **Type:** Improvement · **Priority:** P2 · **Effort:** M · **Risk:** RISKY: changes the order of file operations when a pack is replaced; a mistake could leave a pack half-installed or leak `.bak` folders, and the behaviour differs on Windows (memory-mapped Japanese data, AV scanners)
+- **Files:** `src-tauri/src/roman/packs.rs`
+- **Rationale:** Two gaps in `install_inner`. (1) Cancel is checked only before the checksum (`src-tauri/src/roman/packs.rs:326`). Extraction (`:334-336`) and the swap that follow never look at it, so pressing Cancel while a downloaded pack is being unzipped sets the flag (`cancel`, `:361-365`) and then the install replaces the pack, reports 100% and returns `Ok`. (2) The swap removes the installed directory before moving the new one in (`:341-346`). If `rename_with_retry` then fails (the retry exists because Windows scanners hold fresh files), `recover()` finds no pack metadata and reports "not installed": the previously working pack is gone, and the `finally` cleanup deletes the staged replacement (`:281`). An update that fails therefore turns a working pack into no pack, and the user has to download it again.
+- **Proposed change:** (1) Check `cancel.is_set()` again after `extract` and `pack.json` are written, and immediately before `self.unload`; return `PackError::Cancelled` (staging is removed by the existing cleanup) and leave the installed pack untouched and loaded. (2) Move the swap into a helper `swap_dir(final, tmp, bak, rename)` that renames `final` to `<folder>.bak`, renames `tmp` to `final`, and on failure renames `.bak` back and returns the error; delete `.bak` only after the new pack loads. If `load` fails after the swap, restore the backup, reload it, and report the error instead of leaving the pack broken. `recover()` also restores a leftover `.bak` when `final` is missing (crash safety). Keep `unload` before directory operations (Windows locks memory-mapped files).
+- **Acceptance criteria:**
+  - Cargo test (wiremock, temp dir): an installed pack, then an update whose staged directory cannot be moved (inject a failing `rename` into `swap_dir`) returns an error and the old pack's files and `pack.json` are intact, loaded, and listed as installed (not broken, not "not installed"); no `.bak` or `.tmp` folder remains.
+  - Cargo test: a replacement that fails to load restores the previous pack and returns an error.
+  - Cargo test: cancel set while extraction is paused (test hook or a pre-set flag checked after extract) returns `Cancelled`, leaves the installed version and files unchanged and removes staging; a normal install and a normal update still succeed and leave no `.bak`.
+  - Cargo test: `recover` with a leftover `.bak` and no final directory restores it.
+  - All existing `packs` tests pass (busy, listing, cancel mid-download, checksum, bad archive).
 
 ### Notes for the engineer
 - Run `npm test` and `cargo test --manifest-path src-tauri/Cargo.toml`. `server::tests::overlay_served` needs `npm run build` first.

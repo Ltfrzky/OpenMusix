@@ -2,6 +2,7 @@
   import type { Settings } from "../lib/types";
   import { onDestroy, type Snippet } from "svelte";
   import { api } from "./api";
+  import ApiAccess from "./ApiAccess.svelte";
   import SavedSongs from "./SavedSongs.svelte";
   import RomanizationSection from "./RomanizationSection.svelte";
 
@@ -134,6 +135,8 @@
     <label class="switch"><span>Hide the overlay when paused or nothing is playing</span><input type="checkbox" checked={settings.hideWhenIdle} onchange={(e) => saveToggle({ hideWhenIdle: e.currentTarget.checked })} /></label>
     <label class="switch"><span>Show plain lyrics when no synced version exists</span><input type="checkbox" checked={settings.showPlainLyrics} onchange={(e) => saveToggle({ showPlainLyrics: e.currentTarget.checked })} /></label>
   </section>
+
+  <ApiAccess port={settings.port} token={settings.apiToken} {onSave} />
 
   <RomanizationSection {settings} {onSave} />
 

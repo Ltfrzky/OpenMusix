@@ -7,6 +7,31 @@ import StyleEditor, { alphaOf, toHex, withAlpha } from "./StyleEditor.svelte";
 vi.mock("./api", () => ({ api: { systemFonts: async () => [] } }));
 afterEach(cleanup);
 
+test.each(["focus", "widget"] as const)("applying a preset preserves custom CSS for %s", async (mode) => {
+  const onChange = vi.fn();
+  const customCss = '.om-line { letter-spacing: .1em }';
+  const view = render(StyleEditor, {
+    mode, liveMode: "focus", style: { ...PRESETS.spotlight, customCss }, onModeChange: () => {}, onChange,
+  });
+  await fireEvent.click(view.getByRole("button", { name: /Glass card/ }));
+  expect(onChange).toHaveBeenCalledExactlyOnceWith({ ...PRESETS.glass, customCss });
+});
+
+test.each(["focus", "widget"] as const)("custom CSS edits and resets selected %s layout and reports drops", async (mode) => {
+  const onChange = vi.fn();
+  const props = { mode, liveMode: "focus" as const, style: { ...PRESETS.spotlight }, onModeChange: () => {}, onChange };
+  const view = render(StyleEditor, props);
+  const css = '@IMPORT "remote.css"; .om-line { background: url(//host/x) }';
+  await fireEvent.input(view.getByLabelText("Custom CSS"), { target: { value: css } });
+  expect(onChange).toHaveBeenLastCalledWith({ ...props.style, preset: "custom", customCss: css });
+  await view.rerender({ ...props, style: { ...props.style, customCss: css } });
+  expect(view.container.querySelector('[role="status"]')?.textContent).toBe("Dropped 1 @import rule(s) and 1 disallowed resource value(s).");
+  await fireEvent.click(view.getByRole("button", { name: "Reset CSS" }));
+  expect(onChange).toHaveBeenLastCalledWith({ ...props.style, preset: "custom", customCss: "" });
+  await view.rerender(props);
+  expect(view.container.querySelector('[role="status"]')).toBeNull();
+});
+
 test.each([
   ["rgba(244,244,245,0.55)", 0.55],
   ["rgba(1, 2, 3, .4)", 0.4],
@@ -60,4 +85,21 @@ test.each([
   expect(onChange).toHaveBeenCalledExactlyOnceWith({
     ...style, preset: "custom", dimColor: `rgba(18,52,86,${alpha})`,
   });
+});
+
+
+test.each(["focus", "widget"] as const)("karaoke edits only the selected %s style", async (mode) => {
+  const onChange = vi.fn();
+  const style = mode === "focus" ? PRESETS.spotlight : PRESETS.glass;
+  const { getByLabelText, rerender } = render(StyleEditor, {
+    mode, liveMode: "focus", style, onModeChange: () => {}, onChange,
+  });
+  const control = getByLabelText("Karaoke") as HTMLSelectElement;
+  expect(control.value).toBe("off");
+  for (const karaoke of ["words", "estimated", "off"] as const) {
+    await fireEvent.change(control, { target: { value: karaoke } });
+    expect(onChange).toHaveBeenLastCalledWith({ ...style, preset: "custom", karaoke });
+    await rerender({ mode, liveMode: "focus", style: { ...style, karaoke }, onModeChange: () => {}, onChange });
+    expect(control.value).toBe(karaoke);
+  }
 });

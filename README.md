@@ -46,6 +46,59 @@ LIVE Studio's **Link** source rejects `127.0.0.1` and `localhost`, so use `http:
 
 If LIVE Studio still calls the link invalid, set the port to **80** in Settings. On Linux, port 80 needs root, so use OBS there instead. The URL then becomes `http://localtest.me/overlay`, with no port. If your router's DNS blocks names that point to 127.0.0.1, add the overlay in OBS and bring it into LIVE Studio through OBS Virtual Camera instead.
 
+## Custom CSS
+
+In Live, choose the Focus or Widget style tab, then edit **Custom CSS** below the style controls.
+Each layout saves its own CSS (`styles.focus.customCss` / `styles.widget.customCss`), up to 32 KB of UTF-8 text.
+Changes reach the Monitor preview, browser overlay and floating window live, without reloading.
+**Reset CSS** clears only the selected layout's CSS. Selecting a built-in preset preserves that layout's CSS.
+
+All `@import` rules and disallowed resources in `url()`, `image-set()`, `-webkit-image-set()` and `src()` are dropped
+before applying CSS; the editor reports the number dropped. Only `data:`, fragments and same-origin relative paths
+are allowed. External schemes and network authorities, including backslash variants, are blocked.
+This includes escaped names, comments and mixed case.
+`data:` URLs, relative URLs, fragment references and local fonts such as `local("My Font")` are kept.
+Local URLs resolve relative to the page, so prefer bundled or installed fonts for the same result in every source.
+CSS is assigned only as a style element's text, so HTML pasted here stays text.
+Use selectors rooted at `.om-root`. Monitor isolates the preview in a shadow root so custom selectors cannot reach panel controls.
+The served overlay also restricts resource loading to its own origin (plus inline data images/fonts) with Content-Security-Policy.
+
+These classes are a stable public contract in both layouts (generated `svelte-*` classes are private):
+
+| Selector | Meaning |
+| --- | --- |
+| `.om-root` | Overlay root; `.paused`, `.idle` and `.preview` mark its state |
+| `.om-focus`, `.om-widget` | Layout container; `.panel` marks the panel background |
+| `.om-line`, `.om-line.current` | Synced lyric row and active row |
+| `.om-roman` | Romanization row below the original |
+| `.om-word` | Karaoke word span in the active original row, for timed or estimated karaoke |
+| `.om-focus .column`, `.om-focus .info` | Focus lyric column and fallback song information |
+| `.om-widget .head`, `.om-widget .meta`, `.om-widget .art`, `.om-widget .lines` | Widget header, metadata, album art and lyrics container |
+| `.om-root .title`, `.om-root .artist`, `.om-root .message` | Track title, artist and status |
+| `.om-root .plain`, `.om-root .plain-line` | Plain lyrics and individual romanized plain rows |
+
+Stable CSS variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `--om-font` | Font stack |
+| `--om-size` | Base lyric size (length; capped to window height in the floating window) |
+| `--om-text`, `--om-hl`, `--om-dim` | Normal text, highlight and dim colours |
+| `--om-align`, `--om-origin` | Text alignment and transform origin |
+| `--om-shadow` | Text shadow or outline |
+| `--word-progress` | Per `.om-word` span, 0–1 fill progress, updated with playback |
+
+Karaoke uses `.om-line.current .om-word` and fills from `--om-dim` to `--om-hl`.
+There is no separate karaoke mode class. Off mode and untimed fallback rows have no word spans;
+romanization remains a separate row. Override root variables with `!important` because the style controls set them inline.
+For example:
+
+```css
+.om-root { --om-hl: #7cf7d4 !important; }
+.om-root .om-line.current { letter-spacing: 0.04em; text-shadow: 0 0 18px #7cf7d4; }
+.om-root .om-roman { font-style: italic; }
+```
+
 ## Timing
 
 - **All songs** slider: shifts every lyric earlier or later (±2 s).
@@ -111,3 +164,7 @@ npm run tauri dev
 - While the dev app is running, `http://localhost:1420/dev/panel-preview.html` renders the control panel in a normal browser with mocked IPC, which is handy for UI work.
 
 Design spec and implementation plan: [`docs/superpowers`](docs/superpowers).
+
+## WebSocket API
+
+The read-only [`/api/v1/ws` API](docs/websocket-api.md) sends track, playback, lyrics (including optional word timings), and server-timed line events. Copy its token URL or regenerate the token in Settings or the OBS URL panel. Browser clients require the per-install token; clients without an Origin need none. `/ws` remains internal.

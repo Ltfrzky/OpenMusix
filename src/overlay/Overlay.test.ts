@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, render } from "@testing-library/svelte";
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 import Overlay from "./Overlay.svelte";
+import Monitor from "../panel/Monitor.svelte";
 import { PRESETS } from "../lib/presets";
 import type { LyricsStatus, Snapshot } from "../lib/types";
 
@@ -15,6 +16,79 @@ function snap(lyrics: LyricsStatus, over: Partial<Snapshot> = {}): Snapshot {
   };
 }
 const synced: LyricsStatus = { status: "ready", result: { kind: "synced", value: [{ timeMs: 0, text: "First line" }, { timeMs: 99999, text: "Later" }] } };
+
+test.each([false, true])("custom CSS is inert, filtered and updated live (monitor=%s)", async (monitor) => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  let snapshot = snap(synced);
+  snapshot.styles = { focus: { ...PRESETS.spotlight, customCss: '.om-line { color: red }' }, widget: { ...PRESETS.glass, customCss: '.om-widget { color: blue }' } };
+  const view = monitor
+    ? render(Monitor, { snapshot, mode: "focus", artBase: "" })
+    : render(Overlay, { snapshot });
+  const scope = monitor ? view.container.querySelector(".source")!.shadowRoot! : view.container;
+  const element = scope.querySelector(".om-root style")!;
+  expect(element.textContent).toBe('.om-line { color: red }');
+  const malicious = '</style><script>window.pwned = true</script>';
+  snapshot = { ...snapshot, styles: { ...snapshot.styles, focus: { ...snapshot.styles.focus, customCss: malicious } } };
+  await view.rerender({ snapshot: { ...snapshot } });
+  expect(scope.querySelector(".om-root style")).toBe(element);
+  expect(element.textContent).toBe(malicious);
+  expect(scope.querySelector("script")).toBeNull();
+  snapshot = { ...snapshot, styles: { ...snapshot.styles, focus: { ...snapshot.styles.focus, customCss: '@import "remote.css"; .om-line { background: url(HTTPS://host/x) }' } } };
+  await view.rerender({ snapshot: { ...snapshot } });
+  expect(element.textContent).toBe('  .om-line { background:   }');
+  snapshot = { ...snapshot, styles: { ...snapshot.styles, focus: { ...snapshot.styles.focus, customCss: "" } } };
+  await view.rerender({ snapshot: { ...snapshot } });
+  expect(scope.querySelector(".om-root style")).toBeNull();
+  view.unmount();
+  expect(element.isConnected).toBe(false);
+});
+
+test("preview CSS cannot hide panel buttons and keeps built-in styles and font links", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const builtin = document.createElement("style");
+  builtin.textContent = '.om-line { font-size: 44px; font-family: "Outfit Variable" }';
+  const fonts = document.createElement("link");
+  fonts.rel = "stylesheet";
+  fonts.href = "/assets/fonts.css";
+  document.head.append(builtin, fonts);
+  const button = document.createElement("button");
+  button.textContent = "Reset CSS";
+  document.body.append(button);
+  try {
+    const snapshot = snap(synced, { styles: {
+      focus: { ...PRESETS.spotlight, customCss: 'button{display:none!important}' }, widget: PRESETS.glass,
+    } });
+    const view = render(Monitor, { snapshot, mode: "focus", artBase: "" });
+    const root = view.container.querySelector(".source")!.shadowRoot!;
+    expect(root.querySelector(".om-root style")?.textContent).toBe('button{display:none!important}');
+    expect(root.querySelector(".om-focus .om-line")).not.toBeNull();
+    expect(root.querySelector('link[rel="stylesheet"]')?.getAttribute("href")).toBe("/assets/fonts.css");
+    expect([...root.querySelectorAll("style")].some((style) => style.textContent === builtin.textContent)).toBe(true);
+    expect(view.container.querySelector(".om-root style")).toBeNull();
+    expect(getComputedStyle(button).display).not.toBe("none");
+    expect([...document.styleSheets].some((sheet) => [...sheet.cssRules].some((rule) => rule.cssText.includes("button") && rule.cssText.includes("display: none")))).toBe(false);
+    builtin.textContent = '.om-line { font-size: 48px }';
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect([...root.querySelectorAll("style")].some((style) => style.textContent === builtin.textContent)).toBe(true);
+    view.unmount();
+  } finally { button.remove(); builtin.remove(); fonts.remove(); }
+});
+
+test("custom CSS follows pinned layout and empty defaults add no style", async () => {
+  const snapshot = snap(synced);
+  const view = render(Overlay, { snapshot });
+  expect(view.container.querySelector(".om-root style")).toBeNull();
+  const styles = { focus: { ...PRESETS.spotlight, customCss: '.om-focus { color: red }' }, widget: { ...PRESETS.glass, customCss: '.om-widget { color: blue }' } };
+  await view.rerender({ snapshot: { ...snapshot, styles }, pinnedMode: "widget" });
+  expect(view.container.querySelectorAll(".om-root style")).toHaveLength(1);
+  expect(view.container.querySelector("style")?.textContent).toBe(styles.widget.customCss);
+  await view.rerender({ snapshot: { ...snapshot, styles }, pinnedMode: "focus" });
+  expect(view.container.querySelectorAll(".om-root style")).toHaveLength(1);
+  expect(view.container.querySelector("style")?.textContent).toBe(styles.focus.customCss);
+  const element = view.container.querySelector(".om-root style")!;
+  view.unmount();
+  expect(element.isConnected).toBe(false);
+});
 
 test("focus renders synced lines", () => {
   const { container, getByText } = render(Overlay, { snapshot: snap(synced) });
@@ -198,4 +272,73 @@ test("pause correction immediately highlights the reported line without animatio
   expect(container.querySelector(".om-line.current")?.textContent?.trim()).toBe("First");
   await vi.advanceTimersByTimeAsync(1000);
   expect(container.querySelector(".om-line.current")?.textContent?.trim()).toBe("First");
+});
+
+const wordLyrics: LyricsStatus = { status: "ready", result: { kind: "synced", value: [
+  { timeMs: 12000, text: "Hello", words: [{ timeMs: 12000, text: "Hel" }, { timeMs: 12400, text: "lo" }] },
+  { timeMs: 14000, text: "Next" },
+] } };
+function progress(container: HTMLElement) {
+  return [...container.querySelectorAll<HTMLElement>(".current .om-word")].map((el) => Number(el.style.getPropertyValue("--word-progress")));
+}
+
+test.each(["focus", "widget"] as const)("%s word fill follows clock, offsets, pause and seek", async (mode) => {
+  vi.useFakeTimers();
+  animationFrames();
+  const snapshot = snap(wordLyrics, { mode, styles: {
+    focus: { ...PRESETS.spotlight, karaoke: "words" }, widget: { ...PRESETS.glass, karaoke: "words" },
+  } });
+  snapshot.nowPlaying!.positionMs = 12000;
+  const { container, rerender } = render(Overlay, { snapshot });
+  expect(progress(container)).toEqual([0, 0]);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(progress(container)[0]).toBeCloseTo(0.5, 1);
+  expect(progress(container)[1]).toBe(0);
+  const paused = { ...snapshot, nowPlaying: { ...snapshot.nowPlaying!, positionMs: 12200, sampledAt: Date.now(), isPlaying: false } };
+  await rerender({ snapshot: paused });
+  expect(progress(container)).toEqual([0.5, 0]);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(progress(container)).toEqual([0.5, 0]);
+  await rerender({ snapshot: { ...paused, globalOffsetMs: 100, trackOffsetMs: 100 } });
+  expect(progress(container)).toEqual([1, 0]);
+  await rerender({ snapshot: { ...paused, nowPlaying: { ...paused.nowPlaying, positionMs: 12100 } } });
+  expect(progress(container)).toEqual([0.25, 0]);
+});
+
+test.each(["focus", "widget"] as const)("%s estimated fill and words-only fallback", async (mode) => {
+  vi.useFakeTimers();
+  const lyrics: LyricsStatus = { status: "ready", result: { kind: "synced", value: [
+    { timeMs: 12000, text: "One two" }, { timeMs: 14000, text: "Next" },
+  ] } };
+  const snapshot = snap(lyrics, { mode, styles: {
+    focus: { ...PRESETS.spotlight, karaoke: "estimated" }, widget: { ...PRESETS.glass, karaoke: "estimated" },
+  } });
+  snapshot.nowPlaying = { ...snapshot.nowPlaying!, positionMs: 12500, isPlaying: false };
+  const { container, rerender } = render(Overlay, { snapshot });
+  expect(progress(container)).toEqual([0.5, 0]);
+  expect(container.querySelector(".current")?.textContent?.trim()).toBe("One two");
+  expect(container.querySelectorAll(".om-word")).toHaveLength(2);
+  await rerender({ snapshot: { ...snapshot, styles: {
+    focus: { ...PRESETS.spotlight, karaoke: "words" }, widget: { ...PRESETS.glass, karaoke: "words" },
+  } } });
+  expect(container.querySelector(".om-word")).toBeNull();
+});
+
+test.each(["focus", "widget"] as const)("%s off preserves original text and romanization; below spans only original", async (mode) => {
+  const snapshot = snap(wordLyrics, { mode, ...on("below"), roman: ["Roman first", "Roman next"] });
+  snapshot.nowPlaying = { ...snapshot.nowPlaying!, positionMs: 12200, isPlaying: false };
+  const { container, rerender } = render(Overlay, { snapshot });
+  expect(container.querySelector(".om-word")).toBeNull();
+  expect(container.querySelector(".current")?.textContent?.trim()).toBe("HelloRoman first");
+  await rerender({ snapshot: { ...snapshot, styles: {
+    focus: { ...PRESETS.spotlight, karaoke: "words" }, widget: { ...PRESETS.glass, karaoke: "words" },
+  } } });
+  expect(progress(container)).toEqual([0.5, 0]);
+  expect([...container.querySelectorAll(".om-roman")].map((el) => el.textContent)).toEqual(["Roman first", "Roman next"]);
+  expect(container.querySelector(".om-roman .om-word")).toBeNull();
+  await rerender({ snapshot: { ...snapshot, romanize: { enabled: true, display: "replace" }, styles: {
+    focus: { ...PRESETS.spotlight, karaoke: "words" }, widget: { ...PRESETS.glass, karaoke: "words" },
+  } } });
+  expect(container.querySelector(".om-word")).toBeNull();
+  expect(container.querySelector(".current")?.textContent?.trim()).toBe("Roman first");
 });
