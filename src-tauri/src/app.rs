@@ -140,13 +140,12 @@ async fn run_pipeline_with_delays(ctx: Arc<AppCtx>, mut rx: mpsc::Receiver<Playb
         } else {
             generation.load(Ordering::SeqCst)
         };
-        if reload {
-            if let Err(e) = ctx.lyrics.invalidate(key.as_deref().expect("reload track")) {
+        if reload
+            && let Err(e) = ctx.lyrics.invalidate(key.as_deref().expect("reload track")) {
                 tracing::warn!("lyrics cache invalidation failed: {e}");
                 ctx.hub.modify(|s| s.lyrics = LyricsStatus::Error);
                 continue;
             }
-        }
         let settings = ctx.settings.get();
         ctx.hub.modify(|snap| {
             snap.now_playing = merged.now.clone();

@@ -257,11 +257,10 @@ impl SettingsStore {
             Err(_) => Settings::default(),
         };
         let store = Self { path, current: RwLock::new(settings) };
-        if migrated {
-            if let Err(e) = store.update(|_| {}) {
+        if migrated
+            && let Err(e) = store.update(|_| {}) {
                 tracing::warn!("could not persist track key migration: {e}");
             }
-        }
         store
     }
 

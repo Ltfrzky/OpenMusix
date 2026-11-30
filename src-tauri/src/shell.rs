@@ -73,18 +73,16 @@ fn replace_hotkey(
     let next = if accel.is_empty() { None } else { Some(accel.parse::<Shortcut>().map_err(|e| e.to_string())?) };
     let old = previous.filter(|p| !p.is_empty()).and_then(|p| p.parse::<Shortcut>().ok());
     if old == next {
-        if let Some(key) = next {
-            if !is_registered(key)? { register(key)?; }
-        }
+        if let Some(key) = next
+            && !is_registered(key)? { register(key)?; }
         return Ok(());
     }
     if let Some(key) = next { register(key)?; }
-    if let Some(key) = old {
-        if let Err(e) = unregister(key) {
+    if let Some(key) = old
+        && let Err(e) = unregister(key) {
             if let Some(key) = next { let _ = unregister(key); }
             return Err(e);
         }
-    }
     Ok(())
 }
 

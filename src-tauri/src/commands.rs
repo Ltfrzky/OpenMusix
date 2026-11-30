@@ -73,12 +73,11 @@ fn apply_toggle(
     effect: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     // Showing an enabled window must also restore it if it was hidden.
-    if old != new || new {
-        if let Err(e) = effect() {
+    if (old != new || new)
+        && let Err(e) = effect() {
             store.update(|s| *field(s) = old).map_err(err)?;
             return Err(e);
         }
-    }
     Ok(())
 }
 
@@ -91,12 +90,11 @@ fn apply_hotkey(
     field: fn(&mut Settings) -> &mut String,
     effect: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    if old != new || retry {
-        if let Err(e) = effect() {
+    if (old != new || retry)
+        && let Err(e) = effect() {
             store.update(|s| *field(s) = old.to_string()).map_err(err)?;
             return Err(format!("Hotkey not available: {e}"));
         }
-    }
     Ok(())
 }
 

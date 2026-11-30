@@ -42,11 +42,10 @@ pub fn parse_lrc(src: &str) -> Vec<LyricLine> {
             let tag = &stripped[..end];
             if let Some(t) = parse_stamp(tag) {
                 stamps.push(t);
-            } else if let Some((name, v)) = tag.split_once(':') {
-                if name.eq_ignore_ascii_case("offset") {
+            } else if let Some((name, v)) = tag.split_once(':')
+                && name.eq_ignore_ascii_case("offset") {
                     offset_ms = v.trim().trim_start_matches('+').parse().unwrap_or(0);
                 }
-            }
             rest = &stripped[end + 1..];
         }
         let text = WORD_STAMPS.replace_all(rest, "").trim().to_string();
