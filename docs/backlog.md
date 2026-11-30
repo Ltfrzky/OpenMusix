@@ -419,7 +419,7 @@ Audit of `feat/improvement-loop` @ `0eada32` (2026-11-30), after Sprints 1–5. 
   - Vitest (fake timers): two actions 1 s apart keep the second message visible until 2 s after the second one; the toast has `role="status"`; editing the port field clears an earlier "Now on …" note.
   - Existing OffsetControls, App and SettingsView tests pass.
 
-### B-15 · Nested brackets leave a stray `)` in the cleaned title — **RISKY** (track keys)
+### B-15 · Done · Sprint 6 · Nested brackets leave a stray `)` in the cleaned title — **RISKY** (track keys)
 - **Type:** Bug · **Priority:** P1 · **Effort:** S · **Risk:** RISKY: `clean_title` feeds `track_key`, so a changed result changes the key behind saved offsets, hidden songs and the lyrics cache
 - **Files:** `src-tauri/src/normalize.rs`
 - **Rationale:** `BRACKETS` (`src-tauri/src/normalize.rs:7-8`, applied at `:54`) is `\s*[\(\[（［][^\)\]）］]*[\)\]）］]`, which cannot match across an inner closing bracket. For `Song (Live (Remastered))` it removes ` (Live (Remastered)` and leaves the last `)`, so `clean_title` returns `Song )`. The LRCLIB query, the title guard and the saved key (`artist|song )`) all use the broken text. Real titles that nest: `Song (feat. X (JP))`, `曲名（TV Size（Anime Ver.））`, `Song [Live (2019)]`. The tests (`:111-133`) cover one level only.

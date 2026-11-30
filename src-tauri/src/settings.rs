@@ -166,6 +166,8 @@ pub struct Settings {
     // Legacy files default to false; fresh settings need no migration.
     #[serde(default)]
     pub track_keys_migrated: bool,
+    #[serde(default)]
+    pub nested_bracket_keys_version: u8,
     pub styles: Styles,
     pub show_plain_lyrics: bool,
     pub hide_when_idle: bool,
@@ -188,6 +190,7 @@ impl Default for Settings {
             track_offsets_ms: HashMap::new(),
             hidden_tracks: Vec::new(),
             track_keys_migrated: true,
+            nested_bracket_keys_version: 1,
             styles: Styles::default(),
             show_plain_lyrics: false,
             hide_when_idle: false,
@@ -213,6 +216,27 @@ impl Settings {
         }
         self.hidden_tracks = self.hidden_tracks.iter().map(|key| clean_stored_track_key(key)).collect();
         self.track_keys_migrated = true;
+    }
+
+    fn migrate_nested_bracket_keys(&mut self) -> bool {
+        if self.nested_bracket_keys_version >= 1 { return false; }
+        use crate::normalize::repair_nested_bracket_key;
+        let mut legacy: Vec<_> = self.track_offsets_ms.keys()
+            .filter(|key| repair_nested_bracket_key(key) != **key).cloned().collect();
+        legacy.sort();
+        let mut changed = !legacy.is_empty();
+        for key in legacy {
+            let offset = self.track_offsets_ms.remove(&key).unwrap();
+            self.track_offsets_ms.entry(repair_nested_bracket_key(&key)).or_insert(offset);
+        }
+        for key in &mut self.hidden_tracks {
+            let repaired = repair_nested_bracket_key(key);
+            changed |= repaired != *key;
+            *key = repaired;
+        }
+        // Leave valid existing files byte-for-byte intact when there is nothing to repair.
+        if changed { self.nested_bracket_keys_version = 1; }
+        changed
     }
 
     fn clamp(&mut self) {
@@ -303,6 +327,7 @@ impl SettingsStore {
         };
         rewrite |= !settings.track_keys_migrated;
         settings.migrate_track_keys();
+        rewrite |= settings.migrate_nested_bracket_keys();
         settings.clamp();
         let store = Self { path, current: RwLock::new(settings) };
         if rewrite
@@ -335,6 +360,51 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn nested_bracket_keys_migrate_once_even_after_the_old_migration() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        let json = serde_json::json!({
+            "trackKeysMigrated": true,
+            "trackOffsetsMs": {
+                "artist|song )": 100, "artist|song)": 200, "artist|song": 250,
+                "other|曲名 ）］": -100, "a|song (live)": 75,
+                "a|song (live) )": 150, "a|(intro)": 50,
+                "a|song (": 60, "invalid )": 70
+            },
+            "hiddenTracks": ["artist|song )", "artist|song", "other|曲名 ）］", "a|(intro)"]
+        });
+        std::fs::write(&p, serde_json::to_vec(&json).unwrap()).unwrap();
+        let saved = SettingsStore::load(p.clone()).get();
+        assert_eq!(saved.track_offsets_ms, HashMap::from([
+            ("artist|song".into(), 250), ("other|曲名".into(), -100),
+            ("a|song (live)".into(), 75), ("a|(intro)".into(), 50),
+            ("a|song (".into(), 60), ("invalid )".into(), 70),
+        ]));
+        assert_eq!(saved.hidden_tracks, ["artist|song", "a|(intro)", "other|曲名"]);
+        let mut bytes = std::fs::read(&p).unwrap();
+        let persisted: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(persisted["nestedBracketKeysVersion"], 1);
+        bytes.push(b'\n');
+        std::fs::write(&p, &bytes).unwrap();
+        assert_eq!(SettingsStore::load(p.clone()).get(), saved);
+        assert_eq!(std::fs::read(&p).unwrap(), bytes);
+        // Once marked, even a newly saved literal unmatched closer must survive.
+        let store = SettingsStore::load(p.clone());
+        let updated = store.update(|s| { s.track_offsets_ms.insert("literal|song )".into(), 200); }).unwrap();
+        assert_eq!(SettingsStore::load(p).get(), updated);
+    }
+    #[test] fn fresh_settings_need_no_nested_bracket_key_migration() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        let store = SettingsStore::load(p.clone());
+        assert!(!p.exists());
+        let saved = store.update(|s| {
+            s.track_offsets_ms.insert("literal|song )".into(), 100);
+            s.hidden_tracks.push("literal|song )".into());
+        }).unwrap();
+        let bytes = std::fs::read(&p).unwrap();
+        assert_eq!(SettingsStore::load(p.clone()).get(), saved);
+        assert_eq!(std::fs::read(p).unwrap(), bytes);
+    }
+
     #[test] fn missing_file_gives_defaults() {
         let d = tempfile::tempdir().unwrap();
         assert_eq!(SettingsStore::load(d.path().join("settings.json")).get().port, 7878);
