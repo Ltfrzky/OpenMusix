@@ -405,7 +405,7 @@ Audit of `feat/improvement-loop` @ `0eada32` (2026-11-30), after Sprints 1–5. 
   - Vitest: `overlayEndpoints` with app origin and `?port=abc`, `?port=0`, `?port=70000` or `?port=8080abc` uses 7878; `?port=8080` uses 8080; served pages are unchanged.
   - Vitest: with a `WebSocket` stub that throws on the first construction and works on the second, `connectSnapshots` reports disconnected, retries after the backoff delay (fake timers), then connects and delivers a snapshot; `dispose` stops further retries.
 
-### I-15 · Keyboard and screen-reader gaps in Timing, layout toggle and Settings
+### I-15 · Done · Sprint 6 · Keyboard and screen-reader gaps in Timing, layout toggle and Settings
 - **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (panel markup and handlers only)
 - **Files:** `src/panel/OffsetControls.svelte`, `src/panel/ModeToggle.svelte`, `src/panel/SettingsView.svelte`, and their Vitest files
 - **Rationale:**

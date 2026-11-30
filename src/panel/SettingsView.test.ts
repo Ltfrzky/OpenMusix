@@ -3,9 +3,14 @@ import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/svelte";
 import { PRESETS } from "../lib/presets";
 import type { Settings } from "../lib/types";
+import { api } from "./api";
+import { tick } from "svelte";
 import SettingsView from "./SettingsView.svelte";
 
-afterEach(cleanup);
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => []) }));
+
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 const settings = {
   port: 7878, styles: { focus: PRESETS.spotlight, widget: PRESETS.glass },
   romanize: { enabled: false, display: "below" },
@@ -53,4 +58,68 @@ test("recorder reports binding conflicts and Escape cancels recording", async ()
   await fireEvent.keyDown(recorder, { key: "Escape" });
   expect(onSave).toHaveBeenCalledTimes(1);
   expect(recorder.textContent).toContain("Not set");
+});
+
+test("editing the port clears the previous success note", async () => {
+  const { getByLabelText, getByText, queryByText } = render(SettingsView, { settings, onSave: async () => null });
+  await fireEvent.input(getByLabelText("Local port"), { target: { value: "9000" } });
+  await fireEvent.click(getByText("Apply"));
+  expect(getByText(/Now on 9000/)).toBeTruthy();
+  await fireEvent.input(getByLabelText("Local port"), { target: { value: "9001" } });
+  expect(queryByText(/Now on 9000/)).toBeNull();
+});
+
+test("a port save completing after a new edit does not restore the old note", async () => {
+  let resolve!: (value: null) => void;
+  const { getByLabelText, getByText, queryByText } = render(SettingsView, { settings, onSave: () => new Promise<null>((r) => { resolve = r; }) });
+  await fireEvent.input(getByLabelText("Local port"), { target: { value: "9000" } });
+  await fireEvent.click(getByText("Apply"));
+  await fireEvent.input(getByLabelText("Local port"), { target: { value: "9001" } });
+  resolve(null);
+  await tick();
+  expect(queryByText(/Now on 9000/)).toBeNull();
+});
+
+test("the latest action message lasts two seconds and is a live status", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(api, "openLyricsFolder").mockResolvedValue(undefined);
+  vi.spyOn(api, "clearCache").mockResolvedValue(undefined);
+  const { getByRole, queryByRole } = render(SettingsView, { settings, onSave: async () => null });
+  await fireEvent.click(getByRole("button", { name: /Open lyrics folder/ }));
+  expect(getByRole("status").textContent).toBe("Opened");
+  await vi.advanceTimersByTimeAsync(1000);
+  await fireEvent.click(getByRole("button", { name: /Clear lyrics cache/ }));
+  await vi.advanceTimersByTimeAsync(1000);
+  await tick();
+  expect(getByRole("status").textContent).toBe("Cache cleared");
+  await vi.advanceTimersByTimeAsync(999);
+  await tick();
+  expect(getByRole("status").textContent).toBe("Cache cleared");
+  await vi.advanceTimersByTimeAsync(1);
+  await tick();
+  expect(queryByRole("status")?.textContent ?? "").toBe("");
+});
+
+test("destroy clears the toast timer", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(api, "openLyricsFolder").mockResolvedValue(undefined);
+  const { getByRole, unmount } = render(SettingsView, { settings, onSave: async () => null });
+  await fireEvent.click(getByRole("button", { name: /Open lyrics folder/ }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(vi.getTimerCount()).toBe(1);
+  await unmount();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a stale action cannot replace the latest message", async () => {
+  vi.useFakeTimers();
+  let resolve!: () => void;
+  vi.spyOn(api, "openLyricsFolder").mockImplementation(() => new Promise<void>((r) => { resolve = r; }));
+  vi.spyOn(api, "clearCache").mockResolvedValue(undefined);
+  const { getByRole } = render(SettingsView, { settings, onSave: async () => null });
+  await fireEvent.click(getByRole("button", { name: /Open lyrics folder/ }));
+  await fireEvent.click(getByRole("button", { name: /Clear lyrics cache/ }));
+  resolve();
+  await tick();
+  expect(getByRole("status").textContent).toBe("Cache cleared");
 });
