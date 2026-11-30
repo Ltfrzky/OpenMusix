@@ -1,6 +1,6 @@
 [package]
 name = "openmusix"
-version = "0.1.0"
+version = "0.1.1"
 description = "Synced lyrics overlay for streamers"
 authors = ["OpenMusix contributors"]
 edition = "2024"
