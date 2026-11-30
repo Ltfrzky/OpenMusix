@@ -429,7 +429,7 @@ Audit of `feat/improvement-loop` @ `0eada32` (2026-11-30), after Sprints 1–5. 
   - Cargo test: `track_key` for `Song (Live (Remastered))` equals `track_key` for `Song`.
   - All existing `normalize`, `settings` migration and lyrics matching tests pass unchanged (single-level brackets give the same key as before).
 
-### I-14 · A stale Spotify sample keeps the overlay "playing" after the connection drops — **RISKY** (timing / source state)
+### I-14 · Done · Sprint 6 · A stale Spotify sample keeps the overlay "playing" after the connection drops — **RISKY** (timing / source state)
 - **Type:** Improvement · **Priority:** P2 · **Effort:** M · **Risk:** RISKY: changes what the poller publishes to the merge logic; a wrong rule could drop a good sample or flicker the overlay
 - **Files:** `src-tauri/src/playback/spotify.rs`
 - **Rationale:** The poller publishes only after a successful poll (`publish_poll`, `src-tauri/src/playback/spotify.rs:119-129`). `Failed`, `Unauthorized` and `RateLimited` only set a back-off (`:171-173`), so the last published snapshot stays in the merger. While its `is_playing` is true it keeps counting forward (`playback/merger.rs:39-41`, and the overlay clock extrapolates). With the PC idle (Spotify on a phone), a lost connection or a long 429 leaves the overlay scrolling lyrics for a song that may have stopped minutes ago, and `/nowplaying.txt` keeps naming it. A clean 204 already clears it (`parse_currently_playing`), so only the error paths linger. No test covers this.

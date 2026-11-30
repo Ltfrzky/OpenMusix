@@ -4,8 +4,10 @@ use crate::model::Track;
 use crate::spotify_auth::{AuthError, SpotifyAuth};
 use serde::Deserialize;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch, Notify};
+
+const STALE_AFTER: Duration = Duration::from_secs(45);
 
 const CURRENTLY_PLAYING: &str = "https://api.spotify.com/v1/me/player/currently-playing";
 
@@ -128,6 +130,64 @@ async fn publish_poll(
     true
 }
 
+fn is_stale(age: Duration, playing: bool) -> bool {
+    playing && age > STALE_AFTER
+}
+
+async fn publish_success(
+    last: &mut Option<Option<SourceSnapshot>>,
+    last_success: &mut Option<Instant>,
+    snap: Option<SourceSnapshot>,
+    now: Instant,
+    tx: &mpsc::Sender<PlaybackEvent>,
+) -> bool {
+    *last_success = Some(now);
+    publish_poll(last, snap, tx).await
+}
+
+async fn expire_stale(
+    last: &mut Option<Option<SourceSnapshot>>,
+    last_success: Option<Instant>,
+    now: Instant,
+    tx: &mpsc::Sender<PlaybackEvent>,
+) -> bool {
+    let playing = last.as_ref().and_then(Option::as_ref).is_some_and(|s| s.is_playing);
+    if last_success.is_some_and(|t| is_stale(now.duration_since(t), playing)) {
+        return publish_poll(last, None, tx).await;
+    }
+    true
+}
+
+/// Keep expiry independent of request latency and Retry-After, without cancelling either wait.
+async fn with_expiry<F: std::future::Future>(
+    future: F,
+    last: &mut Option<Option<SourceSnapshot>>,
+    last_success: Option<Instant>,
+    tx: &mpsc::Sender<PlaybackEvent>,
+) -> Option<F::Output> {
+    tokio::pin!(future);
+    loop {
+        let playing = last.as_ref().and_then(Option::as_ref).is_some_and(|s| s.is_playing);
+        let expiry = async {
+            if let Some(t) = last_success.filter(|_| playing) {
+                // is_stale is strict: the sample is still valid exactly at the limit.
+                tokio::time::sleep_until((t + STALE_AFTER + Duration::from_nanos(1)).into()).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            result = &mut future => return Some(result),
+            _ = expiry => {
+                if !expire_stale(last, last_success, Instant::now(), tx).await {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
 /// Poll forever while connected. `client_id` is read fresh each round (Settings may change it).
 pub async fn run_poller(
     auth: Arc<SpotifyAuth>,
@@ -139,9 +199,11 @@ pub async fn run_poller(
     let http = reqwest::Client::builder().timeout(Duration::from_secs(8)).build().expect("http client");
     let mut connected = auth.watch_connected();
     let mut last: Option<Option<SourceSnapshot>> = None;
+    let mut last_success = None;
     loop {
         let cid = client_id();
         if !*connected.borrow_and_update() || cid.is_none() {
+            last_success = None;
             if last.take().is_some() {
                 let _ = tx.send(PlaybackEvent::Spotify(None)).await;
             }
@@ -153,25 +215,30 @@ pub async fn run_poller(
         }
         let cid = cid.unwrap();
         let mut retry_after = None;
-        match auth.access_token(&cid).await {
-            Ok(token) => {
-                let mut res = poll_once(&http, &token).await;
-                if matches!(res, Poll::Unauthorized) {
-                    auth.invalidate();
-                    if let Ok(t) = auth.access_token(&cid).await {
-                        res = poll_once(&http, &t).await;
-                    }
-                }
-                match res {
-                    Poll::Ok(snap) => {
-                        if !publish_poll(&mut last, snap, &tx).await {
-                            return;
-                        }
-                    }
-                    Poll::RateLimited(s) => retry_after = Some(s),
-                    Poll::Unauthorized | Poll::Failed => retry_after = Some(10),
+        let request = async {
+            let token = auth.access_token(&cid).await?;
+            let mut res = poll_once(&http, &token).await;
+            if matches!(res, Poll::Unauthorized) {
+                auth.invalidate();
+                if let Ok(t) = auth.access_token(&cid).await {
+                    res = poll_once(&http, &t).await;
                 }
             }
+            Ok::<_, AuthError>(res)
+        };
+        let Some(result) = with_expiry(request, &mut last, last_success, &tx).await else {
+            return;
+        };
+        match result {
+            Ok(res) => match res {
+                Poll::Ok(snap) => {
+                    if !publish_success(&mut last, &mut last_success, snap, Instant::now(), &tx).await {
+                        return;
+                    }
+                }
+                Poll::RateLimited(s) => retry_after = Some(s),
+                Poll::Unauthorized | Poll::Failed => retry_after = Some(10),
+            },
             // Revoked already disconnected; a refresh token removed outside the app (Credential
             // Manager) must disconnect too, or this loop would spin without ever waiting.
             Err(AuthError::Revoked) => continue,
@@ -186,11 +253,16 @@ pub async fn run_poller(
         }
         let delay = next_poll_delay(*spotify_used.borrow_and_update(), retry_after);
         let rate_limited = retry_after.is_some();
-        tokio::select! {
-            _ = tokio::time::sleep(delay) => {}
-            // An OS-side change (track skip, seek) re-polls at once, unless we're backing off.
-            _ = wake.notified(), if !rate_limited => {}
-            _ = spotify_used.changed() => {}
+        let wait = async {
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                // An OS-side change (track skip, seek) re-polls at once, unless we're backing off.
+                _ = wake.notified(), if !rate_limited => {}
+                _ = spotify_used.changed() => {}
+            }
+        };
+        if with_expiry(wait, &mut last, last_success, &tx).await.is_none() {
+            return;
         }
     }
 }
@@ -255,5 +327,75 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), PlaybackEvent::Spotify(None));
         assert!(publish_poll(&mut last, None, &tx).await);
         assert!(rx.try_recv().is_err());
+    }
+    #[test]
+    fn stale_only_after_limit_and_while_playing() {
+        assert!(!is_stale(STALE_AFTER - Duration::from_millis(1), true));
+        assert!(!is_stale(STALE_AFTER, true));
+        assert!(is_stale(STALE_AFTER + Duration::from_millis(1), true));
+        assert!(!is_stale(STALE_AFTER + Duration::from_secs(60), false));
+    }
+
+    #[tokio::test]
+    async fn outage_clears_once_and_recovery_is_published() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut last = None;
+        let now = Instant::now();
+        let mut success = None;
+        let first = parse_currently_playing(200, TRACK, 5000);
+        assert!(publish_success(&mut last, &mut success, first.clone(), now, &tx).await);
+        rx.try_recv().unwrap();
+        let expired = now + STALE_AFTER + Duration::from_millis(1);
+        assert!(expire_stale(&mut last, success, expired, &tx).await);
+        assert_eq!(rx.try_recv().unwrap(), PlaybackEvent::Spotify(None));
+        assert_eq!(last, Some(None));
+        assert!(expire_stale(&mut last, success, expired + STALE_AFTER, &tx).await);
+        assert!(rx.try_recv().is_err());
+        // Even an identical sample must be sent after the baseline was cleared.
+        assert!(publish_success(&mut last, &mut success, first, expired, &tx).await);
+        assert!(matches!(rx.try_recv().unwrap(), PlaybackEvent::Spotify(Some(_))));
+    }
+
+    #[tokio::test]
+    async fn successful_suppressed_polls_reset_age_and_paused_samples_do_not_expire() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut last = None;
+        let mut success = None;
+        let start = Instant::now();
+        let mut snap = parse_currently_playing(200, TRACK, 5000).unwrap();
+        for n in 0..4 {
+            let now = start + Duration::from_secs(n * 40);
+            assert!(publish_success(&mut last, &mut success, Some(snap.clone()), now, &tx).await);
+            if n == 0 { rx.try_recv().unwrap(); }
+            assert!(expire_stale(&mut last, success, now + Duration::from_secs(40), &tx).await);
+            assert!(rx.try_recv().is_err());
+            snap.position_ms += 40_000;
+            snap.sampled_at += 40_000;
+        }
+        snap.is_playing = false;
+        assert!(publish_success(&mut last, &mut success, Some(snap), start, &tx).await);
+        rx.try_recv().unwrap();
+        assert!(expire_stale(&mut last, success, start + STALE_AFTER * 10, &tx).await);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn expiry_during_a_wait_preserves_the_future_and_does_not_repeat() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut last = Some(parse_currently_playing(200, TRACK, 5000));
+        let success = Some(Instant::now() - STALE_AFTER - Duration::from_secs(1));
+        let wait = async {
+            assert_eq!(rx.recv().await.unwrap(), PlaybackEvent::Spotify(None));
+            tokio::task::yield_now().await;
+            assert!(rx.try_recv().is_err());
+            42
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(1), with_expiry(wait, &mut last, success, &tx),
+        ).await.unwrap();
+        assert_eq!(result, Some(42));
+        assert_eq!(last, Some(None));
+        // A completed request wins over expiry; no detached timer can clear its new sample.
+        assert_eq!(with_expiry(async { 7 }, &mut last, success, &tx).await, Some(7));
     }
 }
