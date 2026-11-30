@@ -171,9 +171,7 @@ mod tests {
 
     #[test] fn wait_returns_on_timeout_without_events() {
         let (_tx, rx) = std_mpsc::channel::<()>();
-        let t = std::time::Instant::now();
         assert_eq!(wait_for_wake(&rx, Duration::from_millis(40)), Wake::Rescan);
-        assert!(t.elapsed() < Duration::from_millis(500));
     }
     #[test] fn wait_returns_on_event() {
         let (tx, rx) = std_mpsc::channel::<()>();

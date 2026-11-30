@@ -494,7 +494,7 @@ Audit of `feat/improvement-loop-2` @ `ce6ccee` (2026-11-30), after Sprints 1–6
   - Vitest: a rejecting `getSnapshot` or `serverStatus` shows the alert and does not stop settings from loading.
   - All existing `App` tests (including the listener-before-read ordering test) pass.
 
-### I-17 · Make wall-clock-dependent Rust tests deterministic
+### I-17 · Done · Sprint 7 · Make wall-clock-dependent Rust tests deterministic
 - **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (test code only; no production change)
 - **Files:** `src-tauri/src/app.rs` (tests), `src-tauri/src/roman/packs.rs` (tests), `src-tauri/src/playback/spotify.rs` (tests), `src-tauri/src/playback/system.rs` (tests)
 - **Rationale:** Four test groups rely on real elapsed time and can fail on a loaded CI machine:
@@ -529,6 +529,48 @@ Audit of `feat/improvement-loop-2` @ `ce6ccee` (2026-11-30), after Sprints 1–6
   - Cargo test on `read_capped` with a chunk stream that exceeds the cap without a length hint: returns `None` after reading no more than the cap plus one chunk; a stream under the cap returns all bytes.
   - Router test in the existing `server` style: after `hub.set_art` with a PNG, `/art/{key}` returns `image/png` and `x-content-type-options: nosniff`; unknown keys still return 404.
   - Existing `system`, `server` and Linux/macOS parser tests pass.
+
+## Feature backlog (unscheduled)
+
+Added 2026-11-30 after a review of similar projects (obs-spotify-lyrics, LyricDisplay, lyrsync, OSD Lyrics, Chorus). These items are not yet assigned to a sprint, so they have no Files column yet. Each needs a short design pass before it is split into sprint-sized work.
+
+| ID | Title | Type | Pri | Effort | Risk |
+|----|-------|------|-----|--------|------|
+| F-8 | Custom CSS for the overlay | Feature | P2 | M | RISKY |
+| F-9 | Public, documented WebSocket API | Feature | P2 | L | RISKY |
+| F-10 | Word-level karaoke highlighting | Feature | P2 | L | |
+
+### F-8 · Custom CSS for the overlay — **RISKY** (user content injected into the overlay)
+- **Type:** Feature · **Priority:** P2 · **Effort:** M · **Risk:** RISKY: user-supplied text reaches the overlay page
+- **Seen in:** obs-spotify-lyrics: a "Simple" variables view plus a "Custom CSS" view with a live preview.
+- **Rationale:** The StyleEditor offers fixed fields (`Style` in `src-tauri/src/settings.rs`: font, size, three colours, effect, align, line count, art, background). Streamers who want their own animations, shadows, spacing or brand fonts can't get them. OBS's per-source "Custom CSS" box works only in OBS. TikTok LIVE Studio's Link source and the floating window have no such box, and the CSS is lost when the source is recreated.
+- **Proposed change:** Add `customCss: string` per layout (`styles.focus` / `styles.widget`) with a size cap of about 32 KB, salvaged like the other style fields (I-10). The overlay injects it as the `textContent` of one `<style>` element after the built-in styles, never via `innerHTML`. Treat the overlay's class names and CSS variables (`.om-root`, `.om-line`, the active line, the romanization row, the `styleVars.ts` variables) as a stable public contract and list them in the README. In the panel, add a CSS text area under the StyleEditor, applied live to the Monitor preview, with a Reset button.
+- **Open questions:** Should `@import` and remote `url()` be allowed? They are harmless locally, but they leak the viewer's IP to the remote host and fail offline. Is there one CSS per layout, or one shared?
+- **Acceptance criteria:**
+  - Vitest: CSS in the setting appears in a `<style>` element of the overlay; text containing `</style><script>` stays inert text; an empty setting adds nothing; changing it live updates the page without a reload.
+  - Cargo tests: default is empty; round trip; an oversized value is truncated or rejected and the other style fields survive (the I-10 pattern).
+  - README: a "Custom CSS" section listing the stable class names and variables, with one example.
+
+### F-9 · Public, documented WebSocket API — **RISKY** (HTTP / WebSocket surface)
+- **Type:** Feature · **Priority:** P2 · **Effort:** L · **Risk:** RISKY: a new compatibility promise and a wider local network surface
+- **Seen in:** obs-spotify-lyrics (`WebSocket.md`), LyricDisplay (AsyncAPI spec).
+- **Rationale:** `/ws` (`src-tauri/src/server.rs:193`) pushes the full internal `Snapshot` as `{type:"snapshot", data}` on every change. Non-browser clients (no `Origin`) can already connect (`origin_allowed`, `server.rs:80`), but the format is undocumented, carries internal fields (styles, romanization, offsets), and can change at any time. Browser pages from other origins, such as a streamer's own overlay HTML or a Stream Deck or Streamer.bot web widget, are rejected. Tool builders are left with polling `/nowplaying.txt` and `/currentline.txt`, which lag behind line changes.
+- **Proposed change:** A separate versioned endpoint, e.g. `/api/v1/ws`, leaving `/ws` internal. It sends small typed events with the user's offsets already applied: `hello {version}`, `track {title, artist, album, durationMs, artUrl}`, `playback {isPlaying, positionMs, sampledAt}`, `lyrics {kind, lines[{timeMs, text}]}`, `line {index, text, startMs, endMs}`, and `idle`. Document it in `docs/websocket-api.md` (or an AsyncAPI file). Browser origins are allowed only when the user adds them in Settings, or with a per-install token in the URL that is shown in the panel and can be regenerated. Clients without an origin keep working as they do today. The API is read-only; any control messages are a later, separate item.
+- **Open questions:** Allow origins by list or by token (or both)? Should the server compute the `line` event, which needs a server-side clock, or only send timing so clients compute it?
+- **Acceptance criteria:**
+  - Cargo router tests: a client without an origin receives `hello`, then `track`, `playback` and `lyrics`; a foreign origin is rejected without the token and accepted with it; a wrong token gets 403; `/ws` behaviour is unchanged (existing origin tests pass).
+  - Cargo tests on event building: offsets are applied to `line` and `lyrics` timings; a hidden-lyrics song sends `lyrics {kind:"hidden"}` and no `line` events; idle sends `idle`.
+  - The doc file matches the serialized types (a test that serializes one of each event and compares it with the documented examples).
+
+### F-10 · Word-level karaoke highlighting
+- **Type:** Feature · **Priority:** P2 · **Effort:** L · **Risk:** not risky (rendering plus parsing; line-level behaviour stays the default)
+- **Seen in:** lyrsync (Enhanced LRC word timers), OSD Lyrics (karaoke-style fill).
+- **Rationale:** The overlay highlights whole lines. Karaoke streams want the sung word, or a left-to-right fill, to move with the vocal. Today `parse_lrc` (`src-tauri/src/lrc.rs`) removes Enhanced LRC word stamps (`WORD_STAMPS`, added in I-5), so word timing in local files is thrown away. **Data limit:** LRCLIB serves line-level LRC only, so word timing will come from local `.lrc` files (and any future source that offers it). For other songs this has to fall back cleanly, or use an optional estimated fill that spreads each line evenly over its duration.
+- **Proposed change:** Extend `LyricLine` with optional `words: Vec<{ timeMs, text }>` (skipped in JSON when empty). `parse_lrc` keeps the `<mm:ss.xx>` stamps as words instead of dropping them; `text` stays the joined plain text, so `/currentline.txt`, romanization and export keep working. In the overlay, the active line renders word spans with a `--word-progress` variable (0–1) driven by the existing playback clock, and the highlight colour fills them in. Add a style setting `karaoke: off | words | estimated`, defaulting to `off`. F-6 export writes the word stamps back.
+- **Acceptance criteria:**
+  - Cargo tests: `[00:12.00]<00:12.00>Hel<00:12.40>lo` gives a line with text `Hello` and two words at 12000 and 12400 ms; a line without word stamps has no words; existing `lrc` tests pass; the offset tag shifts word times too; export round-trips word stamps.
+  - Vitest with a fake clock: at 12.2 s the first word is active and the second isn't; `estimated` mode on a line without words fills it in proportion to time; `off` renders exactly as today.
+  - Romanization "below" still aligns line by line (word spans affect only the original text row).
 
 ### Notes for the engineer
 - Run `npm test` and `cargo test --manifest-path src-tauri/Cargo.toml`. `server::tests::overlay_served` needs `npm run build` first.

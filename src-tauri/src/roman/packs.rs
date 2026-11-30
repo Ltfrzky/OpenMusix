@@ -434,6 +434,13 @@ mod tests {
             .mount(&s).await;
         s
     }
+    async fn wait_for_download(server: &MockServer) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while server.received_requests().await.unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.expect("pack download request");
+    }
     fn leftovers(dir: &std::path::Path) -> Vec<String> {
         std::fs::read_dir(dir).map(|r| r.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.ends_with(".part") || n.ends_with(".tmp")).collect()).unwrap_or_default()
@@ -496,7 +503,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let m = PackManager::new(d.path().join("packs"), vec![spec(&s, &body)], Arc::new(Romanizer::new()));
         let (a, b) = tokio::join!(m.install(RomanLang::Zh, |_| {}), async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            wait_for_download(&s).await;
             m.install(RomanLang::Zh, |_| {}).await
         });
         assert!(a.is_ok(), "{a:?}");
@@ -511,7 +518,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let m = PackManager::new(d.path().join("packs"), vec![spec(&s, &body)], Arc::new(Romanizer::new()));
         let (_, st) = tokio::join!(m.install(RomanLang::Zh, |_| {}), async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            wait_for_download(&s).await;
             state(&m, RomanLang::Zh)
         });
         assert!(matches!(st, PackState::Installing { .. }), "{st:?}");
@@ -524,7 +531,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let m = PackManager::new(d.path().join("packs"), vec![spec(&s, &body)], Arc::new(Romanizer::new()));
         let (r, _) = tokio::join!(m.install(RomanLang::Zh, |_| {}), async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            wait_for_download(&s).await;
             m.cancel(RomanLang::Zh)
         });
         assert!(matches!(r, Err(PackError::Cancelled)), "{r:?}");
@@ -540,7 +547,7 @@ mod tests {
         let m = PackManager::new(d.path().join("packs"), vec![spec(&s, &body)], Arc::new(Romanizer::new()));
         let started = std::time::Instant::now();
         let (r, _) = tokio::join!(m.install(RomanLang::Zh, |_| {}), async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            wait_for_download(&s).await;
             m.cancel(RomanLang::Zh)
         });
         assert!(matches!(r, Err(PackError::Cancelled)), "{r:?}");

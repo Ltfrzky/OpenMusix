@@ -304,8 +304,11 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::channel(4);
         let (_used_tx, used_rx) = tokio::sync::watch::channel(false);
         let task = tokio::spawn(run_poller(auth.clone(), || Some("cid".to_string()), tx, used_rx, std::sync::Arc::new(tokio::sync::Notify::new())));
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(!auth.is_connected(), "a missing refresh token must disconnect");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while auth.is_connected() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.expect("a missing refresh token must disconnect");
         task.abort();
     }
     #[tokio::test(start_paused = true)]
