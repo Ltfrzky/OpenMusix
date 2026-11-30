@@ -499,27 +499,31 @@ mod tests {
     #[tokio::test]
     async fn second_install_is_busy() {
         let body = make_zip(&[("pinyin.txt", FIX.as_bytes())]);
-        let s = serve(body.clone(), 300).await;
+        // The reply stalls, so the first install is still running whenever the probe runs.
+        let s = serve(body.clone(), 10_000).await;
         let d = tempfile::tempdir().unwrap();
         let m = PackManager::new(d.path().join("packs"), vec![spec(&s, &body)], Arc::new(Romanizer::new()));
         let (a, b) = tokio::join!(m.install(RomanLang::Zh, |_| {}), async {
             wait_for_download(&s).await;
-            m.install(RomanLang::Zh, |_| {}).await
+            let b = m.install(RomanLang::Zh, |_| {}).await;
+            m.cancel(RomanLang::Zh);
+            b
         });
-        assert!(a.is_ok(), "{a:?}");
-        assert!(matches!(b, Err(PackError::Busy)));
-        assert_eq!(state(&m, RomanLang::Zh), PackState::Installed);
+        assert!(matches!(b, Err(PackError::Busy)), "{b:?}");
+        assert!(matches!(a, Err(PackError::Cancelled)), "{a:?}");
     }
 
     #[tokio::test]
     async fn installing_state_is_listed() {
         let body = make_zip(&[("pinyin.txt", FIX.as_bytes())]);
-        let s = serve(body.clone(), 300).await;
+        let s = serve(body.clone(), 10_000).await;
         let d = tempfile::tempdir().unwrap();
         let m = PackManager::new(d.path().join("packs"), vec![spec(&s, &body)], Arc::new(Romanizer::new()));
         let (_, st) = tokio::join!(m.install(RomanLang::Zh, |_| {}), async {
             wait_for_download(&s).await;
-            state(&m, RomanLang::Zh)
+            let st = state(&m, RomanLang::Zh);
+            m.cancel(RomanLang::Zh);
+            st
         });
         assert!(matches!(st, PackState::Installing { .. }), "{st:?}");
     }
@@ -527,7 +531,7 @@ mod tests {
     #[tokio::test]
     async fn cancel_mid_download() {
         let body = make_zip(&[("pinyin.txt", FIX.as_bytes())]);
-        let s = serve(body.clone(), 300).await;
+        let s = serve(body.clone(), 10_000).await;
         let d = tempfile::tempdir().unwrap();
         let m = PackManager::new(d.path().join("packs"), vec![spec(&s, &body)], Arc::new(Romanizer::new()));
         let (r, _) = tokio::join!(m.install(RomanLang::Zh, |_| {}), async {
