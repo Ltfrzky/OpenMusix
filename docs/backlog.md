@@ -205,6 +205,83 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
 
 ---
 
+## Sprint 4
+
+Audit of `feat/improvement-loop` @ `50bd5da` (2026-11-30), after Sprints 1–3. Every item is covered by `cargo test` or Vitest and needs no real player or OBS. Items run in dependency order: the first six are independent of each other (any order, or in parallel); F-5 is last because it touches settings data. **RISKY** items need the extra review pass.
+
+| ID | Title | Type | Pri | Effort | Risk |
+|----|-------|------|-----|--------|------|
+| B-9 | `/api/get` results skip the title/artist check, against the README promise | Bug | P1 | S | |
+| B-10 | Local `.lrc` files saved as UTF-16 show garbage | Bug | P1 | S | |
+| B-11 | `/nowplaying.txt` prints `" - Title"` when the artist is empty | Bug | P2 | S | |
+| I-7 | One bad settings field resets every setting, per-song offsets included | Improvement | P1 | M | RISKY |
+| I-8 | Search LRCLIB again with the primary artist for multi-artist tracks | Improvement | P2 | S | |
+| I-9 | Prune expired lyrics-cache files | Improvement | P2 | S | |
+| F-5 | Saved songs list: review and forget per-song offsets and hidden lyrics | Feature | P2 | M | RISKY |
+
+### B-9 · `/api/get` results skip the title/artist check, against the README promise
+- **Type:** Bug · **Priority:** P1 · **Effort:** S · **Risk:** not risky (a rejected record falls through to the already-strict `/api/search` step)
+- **Rationale:** The README promises "A match must agree on title, artist and duration". `passes_guard` (`src-tauri/src/lyrics/matching.rs:38-47`) returns `true` for `/api/get` records as soon as the duration is within 3 s; the title/artist comparison only runs when `from_search` is true. LRCLIB's `/api/get` can return a different record than the one asked for (e.g. a cover or karaoke upload with the same length), and F-2's own rationale lists this gap. `lrclib.rs:88-89` then publishes it. The existing tests only cover names for `from_search = true` (`search_requires_title_match`).
+- **Proposed change:** Apply the same name rules to both paths: cleaned titles equal, and artist keys non-empty with one containing the other. Keep the duration rule as is. A `/api/get` record that fails the names falls through to `/api/search`, which applies the same guard, so legitimate matches are not lost.
+- **Acceptance criteria:**
+  - `passes_guard(q, rec("Other", "A", 200.0), false)` is `false` when the query title is `Song`. A record with an unrelated artist is rejected too. `Song` / `Artist` vs `Song` / `Artist, Guest` still passes.
+  - The `None`-duration branch is unchanged.
+  - Cargo tests: matching tests in `matching.rs`; a wiremock test in `lrclib.rs` where `/api/get` returns a different title with a matching duration and `/api/search` returns `[]` → `NotFound`. Existing `lrclib` and `matching` tests still pass.
+
+### B-10 · Local `.lrc` files saved as UTF-16 show garbage
+- **Type:** Bug · **Priority:** P1 · **Effort:** S · **Risk:** not risky
+- **Rationale:** `find_local` (`src-tauri/src/lyrics/local.rs:33-35`) reads every file with `String::from_utf8_lossy`. Windows Notepad's "Unicode" save writes UTF-16 LE with a BOM. That text decodes to NUL-separated characters, `parse_lrc` finds no stamps, and the file is shown as a `PlainOnly` block of garbage that also hides the downloaded lyrics (local files win, `lyrics/mod.rs:48`). Separately, `read_dir` order is arbitrary (`local.rs:23`), so if two files match the same song (`ACDC - X.lrc` and `AC_DC - X.lrc`, both allowed since B-4) the winner can change between runs.
+- **Proposed change:** Decode in a small `decode_lrc(bytes) -> String` helper: UTF-8 BOM, UTF-16 LE/BE BOM, then UTF-8, then lossy as the last resort. Legacy code pages (GBK, Shift-JIS) are out of scope unless `encoding_rs` (already in `Cargo.lock`) is added as a direct dependency. Sort matching candidates by file name so the pick is deterministic.
+- **Acceptance criteria:**
+  - Cargo tests: UTF-16 LE and UTF-16 BE files with a BOM parse to the same `Synced` lines as the UTF-8 file. A UTF-8 file with a BOM still parses. A UTF-16 file with no timestamps becomes `PlainOnly` with readable text.
+  - Cargo test: with two matching files in the folder, `find_local` always returns the one that sorts first.
+  - The README "Your own lyrics" section says files may be UTF-8 or UTF-16 (one sentence).
+
+### B-11 · `/nowplaying.txt` prints `" - Title"` when the artist is empty
+- **Type:** Bug · **Priority:** P2 · **Effort:** S · **Risk:** not risky
+- **Rationale:** `nowplaying_text` (`src-tauri/src/server.rs:123-128`) always formats `"{artist} - {title}"`. The Windows source accepts an empty artist (it only rejects an empty title, `playback/windows.rs`, `read`), so an OBS Text source shows `" - Song"`. A title containing a line break (some web players) also splits the OBS Text source into two lines.
+- **Proposed change:** A pure `now_playing_line(&Track) -> String`: `Artist - Title`, only the title when the artist is blank, empty when the title is blank; whitespace runs and line breaks collapse to single spaces.
+- **Acceptance criteria:**
+  - Cargo unit tests: empty artist → `Title`; both present → `Artist - Title`; a title with a line break → one line; blank title → empty.
+  - The existing `nowplaying_endpoints_are_uncached_utf8_and_guarded` test still passes (`A - 夜に駆ける`). One endpoint test covers an empty artist.
+
+### I-7 · One bad settings field resets every setting, per-song offsets included — **RISKY** (settings data)
+- **Type:** Improvement · **Priority:** P1 · **Effort:** M · **Risk:** RISKY: touches settings loading and persisted data
+- **Rationale:** `SettingsStore::load` (`src-tauri/src/settings.rs:241-257`) deserializes the whole file in one go. A single field with an unexpected value, such as an unknown enum string after a downgrade (`"mode": "grid"`), a string where a number belongs, or a hand-edited typo, makes `from_slice` fail. The whole file is then replaced by `Settings::default()`, and the old file survives only as a single `.bak` that the next failure overwrites. The user loses hotkeys, styles, the Spotify client id, and every per-song offset and hidden song. `Styles` already merges field by field (`:129-151`), so the pattern exists; the top level doesn't use it.
+- **Proposed change:** On a deserialize error, parse the file as a JSON object and apply it key by key on top of `Settings::default()` (the `merge_onto` approach), keeping each valid field and dropping only the bad ones (log which). Invalid JSON keeps the current behaviour (defaults plus `.bak`). Write the `.bak` copy for the partially bad case too. Do not change the on-disk format or the `track_keys_migrated` flow.
+- **Acceptance criteria:**
+  - Cargo tests: a file with `"mode": "grid"` plus valid `trackOffsetsMs` and `port: 9000` loads with the default mode and the other fields intact. `"port": "abc"` falls back for that field only. A fully valid file loads exactly as before. Invalid JSON still gives defaults and a `.bak`.
+  - Migration still runs on the salvaged settings (a legacy file with `trackKeysMigrated` missing and one bad field still migrates the valid keys).
+  - A salvaged load is persisted once so the bad value doesn't warn on every start. Existing `settings` tests pass.
+
+### I-8 · Search LRCLIB again with the primary artist for multi-artist tracks
+- **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (the guard is unchanged; the extra request happens only on a miss)
+- **Rationale:** `lookup` (`src-tauri/src/lyrics/lrclib.rs:74-101`) sends the artist string unchanged to `/api/get` and `/api/search`. Spotify's source joins every artist (`playback/spotify.rs:61`, `"A, B"`), and many OS players do the same (`A & B`, `A; B`). The guard already accepts a record whose artist is contained in the query (`matching.rs:44`), so the only thing missing is a query that can return it. When LRCLIB indexes the song under the main artist only, `artist_name=A, B` finds nothing and the song gets `NotFound`, which is cached for 7 days (`cache.rs:9`). *The code path is certain; how often LRCLIB misses depends on the song, so verify with the mock, not the live service.*
+- **Proposed change:** If both lookups found nothing (not on a network error) and the artist contains a separator (`,`, `&`, `;`, ` x `, ` feat. `), run one more `/api/search` with the first artist only. The result still goes through `passes_guard(.., true)`, so the extra query can only add records whose artist overlaps. A pure `primary_artist(&str) -> Option<String>` returns `None` when there is no separator.
+- **Acceptance criteria:**
+  - Cargo tests for `primary_artist`: `A, B` → `A`; `A & B` → `A`; `AC/DC` → `None`. The fallback runs only after the full-name lookups miss and never replaces them (`Simon & Garfunkel` stays correct because the full name is tried first).
+  - Wiremock test: the full-name search returns `[]`, the primary-artist search returns a matching synced record → `Synced`. Another test: a record with an unrelated artist from the second search is rejected by the guard. A single-artist track makes no extra request (`expect(n)` on the mock).
+  - A network error on any step still returns `Err` and is not cached.
+
+### I-9 · Prune expired lyrics-cache files
+- **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (cache only; failures are ignored)
+- **Rationale:** `LyricsCache::get` (`src-tauri/src/lyrics/cache.rs:44-56`) treats an entry older than its TTL (7 days for `NotFound`, 30 days otherwise) as a miss but never deletes it, and nothing else does except the manual "Clear lyrics cache". The folder only grows, one file per song ever played.
+- **Proposed change:** `LyricsCache::prune(now) -> usize` removes files that are expired by the same TTL rules, plus unreadable or corrupt ones. Run it once on a background task at startup. Failures are logged and ignored.
+- **Acceptance criteria:**
+  - Cargo tests with a fake `now`: a `NotFound` entry at 8 days is removed, one at 6 days stays; a synced entry at 31 days is removed, one at 29 days stays; a corrupt `.json` is removed; a fresh `.tmp` file is left alone; a missing directory returns 0.
+  - `get` results for surviving entries are unchanged. Existing cache tests pass.
+
+### F-5 · Saved songs list: review and forget per-song offsets and hidden lyrics — **RISKY** (settings data)
+- **Type:** Feature · **Priority:** P2 · **Effort:** M · **Risk:** RISKY: edits persisted settings data from a new command
+- **Rationale:** Per-song timing and "hide lyrics" are stored under `trackOffsetsMs` and `hiddenTracks`, but the panel can only touch the song that's playing now (`OffsetControls.svelte`, `hideLyrics` in `App.svelte`). A song hidden by mistake can't be un-hidden until it plays again, old nudges pile up forever, and there is no overview. The generic settings path can't remove keys either: `apply_patch` (`src-tauri/src/commands.rs:30-49`) merges objects recursively, so a patch of `trackOffsetsMs: {}` leaves every entry in place.
+- **Proposed change:** A new command `forget_track(key: String)` that removes the key from `track_offsets_ms` and `hidden_tracks`, then calls `sync_settings`. A pure `forget_track_in(&mut Settings, &str)` helper holds the logic. In Settings, add a "Saved songs" card that lists the union of both collections (artist and title read from the key, the offset in ms, a "lyrics hidden" tag) with a Forget button per row and a "Forget all" button that asks for confirmation. Hide the card when the list is empty.
+- **Acceptance criteria:**
+  - Cargo tests: forgetting a key removes it from both collections and leaves the others; an unknown key is a no-op; after `sync_settings` the snapshot for the current track shows `track_offset_ms == 0` and `lyrics_hidden == false`.
+  - Vitest: the card lists songs from `trackOffsetsMs` and `hiddenTracks`, renders nothing for empty settings, calls `forget_track` with the row's key, and shows an inline error when the call rejects (the I-6 pattern). "Forget all" calls it once per key, and only after confirming.
+  - No change to the settings file format or the migration code.
+
+---
+
 ### Notes for the engineer
 - Run `npm test` and `cargo test --manifest-path src-tauri/Cargo.toml`. `server::tests::overlay_served` needs `npm run build` first.
 - B-1 and B-2 should ship together: each is needed for the TikTok port-80 path to work.
