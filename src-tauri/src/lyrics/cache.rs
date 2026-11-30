@@ -149,7 +149,7 @@ mod tests {
     }
     #[test] fn synced_survives_7_days() {
         let d = tempfile::tempdir().unwrap(); let c = LyricsCache::new(d.path().into());
-        let r = LyricsResult::Synced(vec![LyricLine { time_ms: 1, text: "a".into() }]);
+        let r = LyricsResult::Synced(vec![LyricLine { time_ms: 1, text: "a".into(), words: vec![] }]);
         c.put("k", &r, Some(200_000), t0());
         assert_eq!(c.get("k", Some(200_000), t0() + Duration::from_secs(8 * DAY)), Some(r));
     }
@@ -161,7 +161,7 @@ mod tests {
     }
     #[test] fn different_duration_is_a_miss() {
         let d = tempfile::tempdir().unwrap(); let c = LyricsCache::new(d.path().into());
-        let r = LyricsResult::Synced(vec![LyricLine { time_ms: 1, text: "a".into() }]);
+        let r = LyricsResult::Synced(vec![LyricLine { time_ms: 1, text: "a".into(), words: vec![] }]);
         c.put("k", &r, Some(200_000), t0());
         assert!(c.get("k", Some(262_000), t0()).is_none(), "live version must not reuse studio lyrics");
         assert_eq!(c.get("k", Some(202_500), t0()), Some(r.clone()));
@@ -180,7 +180,7 @@ mod tests {
     #[test] fn prune_uses_result_ttls_and_preserves_survivors_and_temporary_files() {
         let d = tempfile::tempdir().unwrap(); let c = LyricsCache::new(d.path().into());
         let now = t0() + Duration::from_secs(40 * DAY);
-        let synced = LyricsResult::Synced(vec![LyricLine { time_ms: 1, text: "hi".into() }]);
+        let synced = LyricsResult::Synced(vec![LyricLine { time_ms: 1, text: "hi".into(), words: vec![] }]);
         for (key, result, age) in [
             ("miss-old", &LyricsResult::NotFound, 8), ("miss-new", &LyricsResult::NotFound, 6),
             ("sync-old", &synced, 31), ("sync-new", &synced, 29),
@@ -201,7 +201,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap(); let c = LyricsCache::new(d.path().into());
         c.put("k", &LyricsResult::NotFound, None, t0());
         let now = t0() + Duration::from_secs(8 * DAY);
-        let fresh = LyricsResult::Synced(vec![LyricLine { time_ms: 1, text: "fresh".into() }]);
+        let fresh = LyricsResult::Synced(vec![LyricLine { time_ms: 1, text: "fresh".into(), words: vec![] }]);
         let barrier = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {
             let writer = scope.spawn(|| {

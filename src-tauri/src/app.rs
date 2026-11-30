@@ -463,7 +463,7 @@ mod tests {
         wait_for(&ctx.hub, |s| matches!(s.lyrics, LyricsStatus::Ready(_))).await;
         let expected = ctx.hub.current();
         assert_eq!(expected.lyrics, LyricsStatus::Ready(crate::model::LyricsResult::Synced(vec![
-            crate::model::LyricLine { time_ms: 1000, text: "new local lyrics".into() },
+            crate::model::LyricLine { time_ms: 1000, text: "new local lyrics".into(), words: vec![] },
         ])));
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(ctx.hub.current(), expected);

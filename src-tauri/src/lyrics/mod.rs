@@ -113,9 +113,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = svc(d.path(), "http://127.0.0.1:9");
         let lines = vec![
-            crate::model::LyricLine { time_ms: 0, text: "start".into() },
-            crate::model::LyricLine { time_ms: 1234, text: "precise".into() },
-            crate::model::LyricLine { time_ms: 612_340, text: "".into() },
+            crate::model::LyricLine { time_ms: 0, text: "start".into(), words: vec![] },
+            crate::model::LyricLine { time_ms: 1234, text: "precise".into(), words: vec![] },
+            crate::model::LyricLine { time_ms: 612_340, text: "".into(), words: vec![] },
         ];
         for track in [song(), Track { artist: "AC/DC".into(), title: "Who Are You?".into(), ..song() }] {
             let path = s.export_local(&track, &lines).unwrap();
@@ -128,7 +128,7 @@ mod tests {
     }
 
     #[test] fn exported_names_with_trailing_dots_and_long_parts_round_trip() {
-        let lines = vec![crate::model::LyricLine { time_ms: 1000, text: "mine".into() }];
+        let lines = vec![crate::model::LyricLine { time_ms: 1000, text: "mine".into(), words: vec![] }];
         for track in [
             Track { title: "Song.".into(), ..song() },
             Track { artist: "Artist. ".into(), title: "Song... ".into(), ..song() },
@@ -165,7 +165,7 @@ mod tests {
         std::fs::create_dir_all(s.local_dir()).unwrap();
         std::fs::write(s.local_dir().join("Artist - Song.lrc"), "").unwrap();
         assert_eq!(s.resolve(&song()).await, Ok(LyricsResult::Synced(vec![
-            crate::model::LyricLine { time_ms: 1000, text: "downloaded".into() },
+            crate::model::LyricLine { time_ms: 1000, text: "downloaded".into(), words: vec![] },
         ])));
     }
 

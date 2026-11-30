@@ -451,8 +451,8 @@ mod tests {
                 is_playing: true, source: Source::System,
             }),
             lyrics: LyricsStatus::Ready(LyricsResult::Synced(vec![
-                LyricLine { time_ms: 1000, text: "First".into() },
-                LyricLine { time_ms: 2000, text: " Second\n line\t here ".into() },
+                LyricLine { time_ms: 1000, text: "First".into(), words: vec![] },
+                LyricLine { time_ms: 2000, text: " Second\n line\t here ".into(), words: vec![] },
             ])),
             ..Default::default()
         }

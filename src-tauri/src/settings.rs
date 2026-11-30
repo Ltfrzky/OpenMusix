@@ -41,6 +41,15 @@ pub enum Background {
     Panel,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Karaoke {
+    #[default]
+    Off,
+    Words,
+    Estimated,
+}
+
 /// Where romanized text goes relative to the original line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +81,8 @@ pub struct Style {
     pub line_count: u8,
     pub show_art: bool,
     pub background: Background,
+    #[serde(default)]
+    pub karaoke: Karaoke,
 }
 
 impl Style {
@@ -89,6 +100,7 @@ impl Style {
             line_count: 7,
             show_art: false,
             background: Background::Transparent,
+            karaoke: Karaoke::Off,
         }
     }
     /// Must equal `PRESETS.glass` in `src/lib/presets.ts`.
@@ -105,6 +117,7 @@ impl Style {
             line_count: 3,
             show_art: true,
             background: Background::Panel,
+            karaoke: Karaoke::Off,
         }
     }
     fn clamp(&mut self) {
@@ -708,4 +721,29 @@ mod tests {
         assert_eq!(json["nudgeLaterHotkey"], "Ctrl+Alt+F8");
         assert_eq!(SettingsStore::load(p).get(), saved);
     }
+    #[test] fn karaoke_defaults_roundtrips_and_salvages_per_field() {
+        let defaults: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.styles.focus.karaoke, Karaoke::Off);
+        assert_eq!(defaults.styles.widget.karaoke, Karaoke::Off);
+        for mode in [Karaoke::Off, Karaoke::Words, Karaoke::Estimated] {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join("settings.json");
+            let store = SettingsStore::load(path.clone());
+            let saved = store.update(|s| s.styles.widget.karaoke = mode).unwrap();
+            assert_eq!(SettingsStore::load(path).get(), saved);
+        }
+        for bad in [serde_json::json!("future"), serde_json::json!(5), serde_json::json!(null)] {
+            let json = serde_json::json!({"port":"bad","styles":{
+                "focus":{"karaoke":bad,"fontSizePx":60,"effect":"outline"},
+                "widget":{"karaoke":"estimated","fontSizePx":35}
+            }});
+            let saved = salvage_settings(&serde_json::to_vec(&json).unwrap()).unwrap();
+            assert_eq!(saved.styles.focus.karaoke, Karaoke::Off);
+            assert_eq!(saved.styles.focus.font_size_px, 60);
+            assert_eq!(saved.styles.focus.effect, TextEffect::Outline);
+            assert_eq!(saved.styles.widget.karaoke, Karaoke::Estimated);
+            assert_eq!(saved.styles.widget.font_size_px, 35);
+        }
+    }
+
 }

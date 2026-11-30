@@ -152,7 +152,7 @@ mod tests {
         std::fs::write(d.path().join("ACDC - S.lrc"), "").unwrap();
         std::fs::write(d.path().join("AC_DC - S.lrc"), "[00:01.00]second").unwrap();
         assert_eq!(find_local(d.path(), &t("S", "AC/DC")), Some(LyricsResult::Synced(vec![
-            crate::model::LyricLine { time_ms: 1000, text: "second".into() },
+            crate::model::LyricLine { time_ms: 1000, text: "second".into(), words: vec![] },
         ])));
     }
     #[test] fn unreadable_match_is_skipped_for_next_synced_file() {
@@ -160,7 +160,7 @@ mod tests {
         std::fs::create_dir(d.path().join("AC DC - S.lrc")).unwrap();
         std::fs::write(d.path().join("ACDC - S.lrc"), "[00:01.00]second").unwrap();
         assert_eq!(find_local(d.path(), &t("S", "AC/DC")), Some(LyricsResult::Synced(vec![
-            crate::model::LyricLine { time_ms: 1000, text: "second".into() },
+            crate::model::LyricLine { time_ms: 1000, text: "second".into(), words: vec![] },
         ])));
     }
     #[test] fn metadata_with_plain_text_keeps_original_text() {
