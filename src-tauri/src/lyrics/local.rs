@@ -16,12 +16,27 @@ fn filename_matches(keys: &[String; 2], wanted: &[String; 2]) -> bool {
     keys.iter().any(|key| wanted.contains(key))
 }
 
+/// BOM-marked UTF-16 is common in Windows editors; unmarked files remain UTF-8.
+fn decode_lrc(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+        let little_endian = bytes[0] == 0xff;
+        let (pairs, remainder) = bytes[2..].as_chunks::<2>();
+        let mut words: Vec<u16> = pairs.iter().map(|&pair| {
+            if little_endian { u16::from_le_bytes(pair) } else { u16::from_be_bytes(pair) }
+        }).collect();
+        if !remainder.is_empty() { words.push(0xfffd); }
+        return String::from_utf16_lossy(&words);
+    }
+    String::from_utf8_lossy(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes)).into_owned()
+}
+
 /// Look for an override file whose stem `Artist - Title` matches the track.
 pub fn find_local(dir: &Path, t: &Track) -> Option<LyricsResult> {
     let want_artist = filename_keys(&clean_artist(&t.artist));
     let want_title = filename_keys(&clean_title(&t.title, &t.artist));
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
-        let p = entry.path();
+    let mut paths: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path()).collect();
+    paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    for p in paths {
         if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lrc")) {
             continue;
         }
@@ -31,7 +46,7 @@ pub fn find_local(dir: &Path, t: &Track) -> Option<LyricsResult> {
             continue;
         }
         let bytes = std::fs::read(&p).ok()?;
-        let text = String::from_utf8_lossy(&bytes);
+        let text = decode_lrc(&bytes);
         let lines = parse_lrc(&text);
         return Some(if lines.is_empty() {
             LyricsResult::PlainOnly(text.trim_start_matches('\u{feff}').trim().to_string())
@@ -88,6 +103,34 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("A - B.lrc"), "words only").unwrap();
         assert_eq!(find_local(d.path(), &t("B", "A")), Some(LyricsResult::PlainOnly("words only".into())));
+    }
+    #[test] fn bom_encodings_match_utf8_and_plain_text_is_readable() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("A - B.lrc");
+        for text in ["[00:01.00]hi \u{591c}", "words \u{591c}"] {
+            std::fs::write(&path, text).unwrap();
+            let expected = find_local(d.path(), &t("B", "A"));
+            let mut encodings = vec![[vec![0xef, 0xbb, 0xbf], text.as_bytes().to_vec()].concat()];
+            for little in [true, false] {
+                let mut bytes = if little { vec![0xff, 0xfe] } else { vec![0xfe, 0xff] };
+                for word in text.encode_utf16() {
+                    bytes.extend(if little { word.to_le_bytes() } else { word.to_be_bytes() });
+                }
+                encodings.push(bytes);
+            }
+            for bytes in encodings {
+                std::fs::write(&path, bytes).unwrap();
+                assert_eq!(find_local(d.path(), &t("B", "A")), expected);
+            }
+        }
+    }
+    #[test] fn duplicate_matches_are_sorted_by_filename() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("AC_DC - X.lrc"), "second").unwrap();
+        std::fs::write(d.path().join("ACDC - X.lrc"), "first").unwrap();
+        for _ in 0..3 {
+            assert_eq!(find_local(d.path(), &t("X", "AC/DC")), Some(LyricsResult::PlainOnly("first".into())));
+        }
     }
     #[test] fn missing_dir_is_none() { assert!(find_local(Path::new("Z:/definitely/missing"), &t("a", "b")).is_none()); }
 }

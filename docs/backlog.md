@@ -228,7 +228,7 @@ Audit of `feat/improvement-loop` @ `50bd5da` (2026-11-30), after Sprints 1–3. 
   - The `None`-duration branch is unchanged.
   - Cargo tests: matching tests in `matching.rs`; a wiremock test in `lrclib.rs` where `/api/get` returns a different title with a matching duration and `/api/search` returns `[]` → `NotFound`. Existing `lrclib` and `matching` tests still pass.
 
-### B-10 · Local `.lrc` files saved as UTF-16 show garbage
+### B-10 · Done · Sprint 4 · Local `.lrc` files saved as UTF-16 show garbage
 - **Type:** Bug · **Priority:** P1 · **Effort:** S · **Risk:** not risky
 - **Rationale:** `find_local` (`src-tauri/src/lyrics/local.rs:33-35`) reads every file with `String::from_utf8_lossy`. Windows Notepad's "Unicode" save writes UTF-16 LE with a BOM. That text decodes to NUL-separated characters, `parse_lrc` finds no stamps, and the file is shown as a `PlainOnly` block of garbage that also hides the downloaded lyrics (local files win, `lyrics/mod.rs:48`). Separately, `read_dir` order is arbitrary (`local.rs:23`), so if two files match the same song (`ACDC - X.lrc` and `AC_DC - X.lrc`, both allowed since B-4) the winner can change between runs.
 - **Proposed change:** Decode in a small `decode_lrc(bytes) -> String` helper: UTF-8 BOM, UTF-16 LE/BE BOM, then UTF-8, then lossy as the last resort. Legacy code pages (GBK, Shift-JIS) are out of scope unless `encoding_rs` (already in `Cargo.lock`) is added as a direct dependency. Sort matching candidates by file name so the pick is deterministic.

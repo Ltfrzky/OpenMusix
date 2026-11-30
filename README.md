@@ -53,6 +53,8 @@ If LIVE Studio still calls the link invalid, set the port to **80** in Settings.
 
 Settings → **Open lyrics folder**, then drop in `.lrc` files named `Artist - Title.lrc`. They win over downloaded lyrics. Omit filename-illegal characters (\ / : * ? " < > |) or replace them with underscores, for example `AC_DC - Thunderstruck.lrc` for AC/DC.
 
+Files may be UTF-8 or BOM-marked UTF-16 (LE or BE).
+
 ## Romanized lyrics
 
 To romanize lyrics:
