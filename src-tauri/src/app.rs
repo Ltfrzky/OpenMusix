@@ -70,13 +70,19 @@ impl AppCtx {
     /// (Re)start the overlay server on the configured port and broadcast its status.
     pub async fn restart_server(&self, app: &AppHandle) -> ServerStatus {
         let mut guard = self.server.lock().await;
+        let status = self.rebind(&mut guard).await;
+        let _ = app.emit("server-status", &status);
+        status
+    }
+
+    /// Rebind while the caller holds the server lock, including any settings rollback.
+    pub(crate) async fn rebind(&self, guard: &mut (ServerStatus, Option<Shutdown>)) -> ServerStatus {
         guard.1.take(); // dropping the Shutdown stops the old listener
         // Give the OS a moment to release the old socket before rebinding the same port.
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let port = self.settings.get().port;
         let (status, sd) = start_server(port, self.hub.clone(), self.oauth.clone()).await;
         *guard = (status.clone(), sd);
-        let _ = app.emit("server-status", &status);
         status
     }
 }

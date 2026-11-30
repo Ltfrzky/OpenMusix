@@ -16,7 +16,7 @@ use tauri_plugin_opener::OpenerExt as _;
 
 /// Add `delta` to a per-track offset, clamped to ±2000; zero removes the entry.
 pub fn apply_nudge(map: &mut HashMap<String, i32>, key: &str, delta: i32) -> i32 {
-    let v = (map.get(key).copied().unwrap_or(0) + delta).clamp(-OFFSET_LIMIT_MS, OFFSET_LIMIT_MS);
+    let v = map.get(key).copied().unwrap_or(0).saturating_add(delta).clamp(-OFFSET_LIMIT_MS, OFFSET_LIMIT_MS);
     if v == 0 {
         map.remove(key);
     } else {
@@ -124,6 +124,24 @@ fn apply_port_restart(
     Ok(())
 }
 
+/// The server lock serializes saves and keeps failed intermediate statuses private.
+async fn rebind_port(
+    ctx: &AppCtx,
+    server: &mut (ServerStatus, Option<crate::server::Shutdown>),
+    old_port: u16,
+) -> Result<(), String> {
+    let status = ctx.rebind(server).await;
+    if let Err(e) = apply_port_restart(status, false, || Ok(())) {
+        ctx.settings.update(|s| s.port = old_port).map_err(err)?;
+        let restored = ctx.rebind(server).await;
+        return match restored {
+            ServerStatus::Running { .. } => Err(format!("{e} Staying on {old_port}.")),
+            _ => Err(format!("{e} Could not restore port {old_port}: {restored:?}")),
+        };
+    }
+    Ok(())
+}
+
 type Ctx<'a> = State<'a, Arc<AppCtx>>;
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -142,6 +160,8 @@ pub fn get_settings(ctx: Ctx<'_>) -> Settings {
 
 #[tauri::command]
 pub async fn update_settings(app: AppHandle, ctx: Ctx<'_>, patch: serde_json::Value) -> Result<Settings, String> {
+    // Hold through rollback so an older save cannot overwrite a newer port.
+    let mut server = ctx.server.lock().await;
     let old = ctx.settings.get();
     let requested_hotkeys = ["hotkey", "nudgeEarlierHotkey", "nudgeLaterHotkey"].map(|key| patch.get(key).is_some());
     let mut bad = None;
@@ -182,10 +202,11 @@ pub async fn update_settings(app: AppHandle, ctx: Ctx<'_>, patch: serde_json::Va
         }));
     }
     if new.port != old.port {
-        let status = ctx.restart_server(&app).await;
-        effects.push(apply_port_restart(status, ctx.settings.get().floating_window, || {
+        let result = rebind_port(&ctx, &mut server, old.port).await;
+        let _ = app.emit("server-status", &server.0);
+        effects.push(result.and_then(|()| apply_port_restart(server.0.clone(), ctx.settings.get().floating_window, || {
             shell::refresh_floating_window(&app, new.port).map_err(err)
-        }));
+        })));
     }
     collect_effect_errors(effects)?;
     Ok(ctx.settings.get())
@@ -368,6 +389,68 @@ mod tests {
         forget_track_in(&mut settings, "a|b");
         assert_eq!(settings, after);
     }
+    #[tokio::test]
+    async fn busy_port_restores_settings_and_serves_on_old_port() {
+        use crate::hub::Hub;
+        use crate::lyrics::{LrclibClient, LyricsService};
+        use crate::roman::{packs::PackManager, Romanizer};
+        use crate::settings::SettingsStore;
+        use tokio::sync::{mpsc, watch, Mutex, Notify};
+
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.json");
+        let roman = Arc::new(Romanizer::new());
+        let ctx = Arc::new(AppCtx {
+            settings: SettingsStore::load(path.clone()),
+            hub: Arc::new(Hub::new(Default::default())),
+            lyrics: Arc::new(LyricsService::new(d.path().join("lyrics"), d.path().join("cache"),
+                LrclibClient::new(url::Url::parse("http://127.0.0.1:9").unwrap()))),
+            server: Mutex::new((ServerStatus::Running { port: 7878 }, None)),
+            oauth: Arc::new(crate::server::NoSpotify),
+            spotify: Arc::new(crate::spotify_auth::SpotifyAuth::with_keyring_user("port-test")),
+            playback_tx: mpsc::channel(16).0,
+            spotify_used: watch::channel(false).0,
+            system_changed: Arc::new(Notify::new()),
+            packs: Arc::new(PackManager::new(d.path().join("packs"), vec![], roman.clone())),
+            roman,
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let old_port = listener.local_addr().unwrap().port();
+        let shutdown = crate::server::start_on(listener, ctx.hub.clone(), ctx.oauth.clone());
+        *ctx.server.lock().await = (ServerStatus::Running { port: old_port }, Some(shutdown));
+        ctx.settings.update(|s| s.port = old_port).unwrap();
+        let busy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let busy_port = busy.local_addr().unwrap().port();
+        let mut server = ctx.server.lock().await;
+        ctx.settings.update(|s| { s.port = busy_port; s.global_offset_ms = 300; }).unwrap();
+        let reader_ctx = ctx.clone();
+        let status_reader = tokio::spawn(async move { reader_ctx.server.lock().await.0.clone() });
+        let error = rebind_port(&ctx, &mut server, old_port).await.unwrap_err();
+        assert!(error.contains(&format!("Staying on {old_port}.")), "{error}");
+        assert_eq!(server.0, ServerStatus::Running { port: old_port });
+        drop(server);
+        let saved = SettingsStore::load(path.clone()).get();
+        assert_eq!(saved.port, old_port);
+        assert_eq!(saved.global_offset_ms, 300);
+        // A concurrent get_server_status read waits through recovery and sees only Running.
+        assert_eq!(status_reader.await.unwrap(), ServerStatus::Running { port: old_port });
+        let client = reqwest::Client::new();
+        let response = client.get(format!("http://127.0.0.1:{old_port}/nowplaying.txt")).send().await.unwrap();
+        assert!(response.status().is_success());
+        assert_eq!(response.text().await.unwrap(), "");
+
+        let free = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let new_port = free.local_addr().unwrap().port();
+        drop(free);
+        let mut server = ctx.server.lock().await;
+        ctx.settings.update(|s| s.port = new_port).unwrap();
+        rebind_port(&ctx, &mut server, old_port).await.unwrap();
+        assert_eq!(server.0, ServerStatus::Running { port: new_port });
+        assert_eq!(SettingsStore::load(path).get().port, new_port);
+        let response = client.get(format!("http://127.0.0.1:{new_port}/nowplaying.txt")).send().await.unwrap();
+        assert!(response.status().is_success());
+    }
+
     #[test] fn port_restart_reconnects_only_enabled_windows_after_success() {
         let mut calls = 0;
         apply_port_restart(ServerStatus::Running { port: 9000 }, true, || { calls += 1; Ok(()) }).unwrap();
@@ -475,6 +558,13 @@ mod tests {
         assert_eq!(saved.nudge_later_hotkey, "Ctrl+Alt+F8");
         assert_eq!(saved.global_offset_ms, 250);
     }
+    #[test] fn nudge_extreme_deltas_do_not_overflow() {
+        let mut map = HashMap::from([("k".into(), 100)]);
+        assert_eq!(apply_nudge(&mut map, "k", i32::MAX), 2000);
+        map.insert("k".into(), -100);
+        assert_eq!(apply_nudge(&mut map, "k", i32::MIN), -2000);
+    }
+
     #[test] fn nudge_accumulates_and_clamps() {
         let mut m = HashMap::new();
         assert_eq!(apply_nudge(&mut m, "k", 100), 100);
