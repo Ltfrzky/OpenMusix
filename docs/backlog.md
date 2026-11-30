@@ -304,7 +304,7 @@ Audit of `feat/improvement-loop` @ `5f6e775` (2026-11-30), after Sprints 1–4. 
   - Cargo test: an unreadable match is skipped and the next match is used (create a directory named `A - S.lrc` so `read` fails on every OS, next to a valid `AC DC - S.lrc` style second match).
   - Cargo test in `lyrics/mod.rs`: with an empty local file and a wiremock LRCLIB that returns synced lyrics, `resolve` returns those lyrics.
 
-### I-11 · One malformed LRCLIB record fails the whole lookup
+### I-11 · Done · Sprint 5 · One malformed LRCLIB record fails the whole lookup
 - **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (the guard is unchanged; a skipped record can only remove candidates)
 - **Files:** `src-tauri/src/lyrics/matching.rs`, `src-tauri/src/lyrics/lrclib.rs`
 - **Rationale:** `fetch` (`src-tauri/src/lyrics/lrclib.rs:69-79`) deserializes the response straight into `Vec<LrclibRecord>`. The record type (`lyrics/matching.rs:10-21`) requires `id`, `track_name` and `artist_name`, and gives `duration` only `#[serde(default)]`, which covers a missing key but not an explicit `null`. One odd record in a `/api/search` array (`"duration": null`, `"artistName": null`) makes the whole body fail to parse, which becomes `LyricsError::Network` (`lrclib.rs:78`). That is retried three times (`app.rs:86`), ends as "Lyrics offline", and is never cached, so the song keeps failing even when the other results are fine. *The code path is certain; how often LRCLIB sends such a record is unknown, so verify with the mock, not the live service.*
