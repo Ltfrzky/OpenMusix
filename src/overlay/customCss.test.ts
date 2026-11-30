@@ -94,3 +94,28 @@ test.each(['data:image/png;base64,AAAA', '#mask', '/art/key', './local.png', '..
   const css = `.x{background:url("${value}")}`;
   expect(sanitizeCustomCss(css)).toEqual({ css, imports: 0, urls: 0 });
 });
+
+test.each([
+  '.om-root{background-image:image-set(var(--absent, "https://evil.example/a.png") 1x)}',
+  '--u:"https://evil.example/a.png"; .om-root{background-image:image-set(var(--u) 1x)}',
+  '.om-root{background-image:image-set(var(--outer, var(--inner, "https://evil.example/a.png")) 1x)}',
+])("drops and counts disallowed strings before variable substitution: %s", (css) => {
+  const result = sanitizeCustomCss(css);
+  expect(result.urls).toBe(1);
+  expect(result.css).toBe(css.replace('"https://evil.example/a.png"', ' '));
+});
+
+test.each([
+  'http://evil/a', 'HTTPS://evil/a', '//evil/a', String.raw`/\\host/a`,
+  String.raw`\\\\host/a`, String.raw`h\74tps://evil/a`, 'file:///tmp/a', 'custom:resource',
+])("filters disallowed quoted references in every context: %s", (value) => {
+  const css = `.om-root{--u:"${value}";content:"${value}";font-family:"${value}";background:image-set(var(--u,"${value}") 1x)}`;
+  const result = sanitizeCustomCss(css);
+  expect(result.urls).toBe(4);
+  expect(result.css).toBe('.om-root{--u: ;content: ;font-family: ;background:image-set(var(--u, ) 1x)}');
+});
+
+test("keeps ordinary text and font strings in every context", () => {
+  const css = '.om-root{content:"hello";font-family:"Inter";--label:"\u266a";--u:"data:image/png;base64,AAAA";background:image-set(var(--u,"local.png") 1x)}';
+  expect(sanitizeCustomCss(css)).toEqual({ css, imports: 0, urls: 0 });
+});

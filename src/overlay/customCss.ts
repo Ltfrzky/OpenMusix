@@ -86,20 +86,18 @@ export function sanitizeCustomCss(input: string): { css: string; imports: number
     return i;
   };
   let css = "", imports = 0, urls = 0;
-  const functions: string[] = [];
-  const stringResources = new Set(["image-set", "-webkit-image-set", "src"]);
   for (let i = 0; i < source.length;) {
     const start = i;
     if (source[i] === '"' || source[i] === "'") {
       i = stringEnd(source, i);
       const token = source.slice(start, i);
-      if (stringResources.has(functions.at(-1) ?? "") && !allowedResource(token)) {
+      // Strings can become resource values through custom properties and var()
+      // substitution, so check every string regardless of its enclosing function.
+      if (!allowedResource(token)) {
         urls++; css += " ";
       } else css += token;
       continue;
     }
-    if (source[i] === ")") functions.pop();
-    if (source[i] === "(") functions.push("");
     const at = source[i] === "@";
     if (at) i++;
     if (at || /[a-z_\\-]/i.test(source[i])) {
@@ -119,9 +117,6 @@ export function sanitizeCustomCss(input: string): { css: string; imports: number
         i = urlEnd(open);
         const value = source.slice(open + 1, source[i - 1] === ")" ? i - 1 : i);
         if (!allowedResource(value)) { urls++; css += " "; continue; }
-      } else if (!at && source[open] === "(") {
-        functions.push(name);
-        i = open + 1;
       }
     }
     if (i === start) i++;
