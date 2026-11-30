@@ -484,7 +484,7 @@ Audit of `feat/improvement-loop-2` @ `ce6ccee` (2026-11-30), after Sprints 1–6
   - Cargo tests: `Sia` vs `Asia`, `Ra` vs `Sara`, `Eve` vs `Steve Lacy` are rejected; `Artist` vs `Artist, Guest`, `Artist, Guest` vs `Artist`, `Simon & Garfunkel` vs `Simon`, `The Beatles` vs `Beatles` and `米津玄師` vs `米津玄師, Foo` are accepted; empty keys are still rejected.
   - All existing `matching` and `lrclib` tests pass unchanged (including `search_artist_containment` and the primary-artist search tests).
 
-### I-16 · A failed panel start-up shows "Loading…" forever
+### I-16 · Done · Sprint 7 · A failed panel start-up shows "Loading…" forever
 - **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (panel start-up only)
 - **Files:** `src/panel/App.svelte`, `src/panel/App.test.ts`
 - **Rationale:** `onMount` fires three promises with no rejection handler: `api.getSettings().then(...)`, `snapOff.then(() => api.getSnapshot())...` and `serverOff.then(() => api.serverStatus())...` (`src/panel/App.svelte:33-35`). If `get_settings` rejects (IPC not ready, a command error), the page stays on `<p class="hint">Loading…</p>` (`:176`) forever with no message and no retry; the rejection is only an unhandled-promise warning in the console. `actionError` (`:16`, shown at `:173`) already exists for exactly this kind of failure but is not used here. A rejected snapshot or server-status read silently leaves the preview and the "Overlay offline" label stale.

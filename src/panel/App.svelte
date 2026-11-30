@@ -26,14 +26,47 @@
   const styleMode = $derived(editorMode ?? mode);
   const artBase = $derived(`http://127.0.0.1:${port}`);
 
+  let settingsFailed = $state(false);
+  let loadStartup = $state(() => {});
   onMount(() => {
     // Register listeners first, then read current state: an event fired in between is never lost.
     const snapOff = onSnapshot((s) => (snapshot = s));
     const serverOff = onServerStatus((s) => (server = s));
-    snapOff.then(() => api.getSnapshot()).then((s) => (snapshot = s));
-    serverOff.then(() => api.serverStatus()).then((s) => (server = s));
-    api.getSettings().then((s) => (settings = s));
-    return () => [snapOff, serverOff].forEach((p) => p.then((off) => off()));
+    let attempt = 0;
+    loadStartup = () => {
+      const request = ++attempt;
+      const current = () => request === attempt;
+      const before = settings;
+      settingsFailed = false;
+      actionError = null;
+      snapOff.then(async () => {
+        const before = snapshot;
+        const value = await api.getSnapshot();
+        if (current() && snapshot === before) snapshot = value;
+      }).catch((e) => {
+        if (current()) actionError = `Could not load snapshot: ${String(e)}`;
+      });
+      serverOff.then(async () => {
+        const before = server;
+        const value = await api.serverStatus();
+        if (current() && server === before) server = value;
+      }).catch((e) => {
+        if (current()) actionError = `Could not load server status: ${String(e)}`;
+      });
+      api.getSettings().then((s) => {
+        if (current() && settings === before) settings = s;
+      }).catch((e) => {
+        if (current() && settings === before) {
+          settingsFailed = true;
+          actionError = `Could not load settings: ${String(e)}`;
+        }
+      });
+    };
+    loadStartup();
+    return () => {
+      attempt++;
+      [snapOff, serverOff].forEach((p) => p.then((off) => off(), () => {}));
+    };
   });
 
   // Writes send only the fields that changed: the backend also changes settings (hotkey,
@@ -173,7 +206,11 @@
     {#if actionError}<p class="hint err" role="alert">{actionError}</p>{/if}
 
     {#if !settings}
-      <p class="hint">Loading…</p>
+      {#if settingsFailed}
+        <button class="btn" onclick={loadStartup}>Retry</button>
+      {:else}
+        <p class="hint">Loading…</p>
+      {/if}
     {:else if tab === "live"}
       <div class="live">
         <div class="stage">

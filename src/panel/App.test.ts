@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/svelte";
-import type { Snapshot } from "../lib/types";
+import type { ServerStatus, Snapshot } from "../lib/types";
 import { PRESETS } from "../lib/presets";
 
 const order: string[] = [];
 let releaseListen: () => void = () => {};
 let receiveSnapshot: (s: Snapshot) => void;
+let receiveServerStatus: (s: ServerStatus) => void;
 const settings = {
   port: 7878, hotkey: "Ctrl+Alt+L", nudgeEarlierHotkey: "", nudgeLaterHotkey: "", mode: "widget", globalOffsetMs: 0, trackOffsetsMs: { "a|b": 300 }, hiddenTracks: ["other|song"],
   styles: { focus: PRESETS.spotlight, widget: PRESETS.glass }, showPlainLyrics: false, hideWhenIdle: false,
@@ -27,7 +28,7 @@ vi.mock("./api", () => ({
     forgetTrack: vi.fn(async () => ({ ...settings, trackOffsetsMs: {} })),
   },
   onSnapshot: vi.fn((cb: (s: Snapshot) => void) => { receiveSnapshot = cb; return new Promise<() => void>((r) => { releaseListen = () => { order.push("listening"); r(() => {}); }; }); }),
-  onServerStatus: vi.fn(async () => () => {}),
+  onServerStatus: vi.fn(async (cb: (s: ServerStatus) => void) => { receiveServerStatus = cb; return () => {}; }),
   onSpotifyStatus: vi.fn(async () => () => {}),
   onPackProgress: vi.fn(async () => () => {}),
   onPacksChanged: vi.fn(async () => () => {}),
@@ -318,4 +319,56 @@ test("failed forgets still show the saved song error and allow retry", async () 
   expect(getByRole("button", { name: "Forget a - b" }).hasAttribute("disabled")).toBe(false);
   await fireEvent.click(getByRole("button", { name: "Forget a - b" }));
   expect(queryByRole("button", { name: "Forget a - b" })).toBeNull();
+});
+
+test("failed startup settings show an error and can be retried", async () => {
+  vi.mocked(api.getSettings).mockRejectedValueOnce("IPC unavailable");
+  const { getByRole, queryByRole, queryByText, container } = render(App);
+  releaseListen();
+  await tick();
+  expect(getByRole("alert").textContent).toContain("Could not load settings: IPC unavailable");
+  expect(queryByText("Loading…")).toBeNull();
+  await fireEvent.click(getByRole("button", { name: "Retry" }));
+  await tick();
+  expect(container.querySelector(".live")).not.toBeNull();
+  expect(queryByRole("alert")).toBeNull();
+  expect(queryByRole("button", { name: "Retry" })).toBeNull();
+});
+
+test.each(["getSnapshot", "serverStatus"] as const)("failed startup %s shows an error without blocking settings", async (read) => {
+  vi.mocked(api[read]).mockRejectedValueOnce("Read unavailable");
+  const { getByRole, container } = render(App);
+  releaseListen();
+  await tick();
+  expect(getByRole("alert").textContent).toContain("Read unavailable");
+  expect(container.querySelector(".live")).not.toBeNull();
+});
+
+test("retry repeats all startup reads and ignores an older failure", async () => {
+  let rejectSnapshot!: (error: string) => void;
+  vi.mocked(api.getSnapshot).mockImplementationOnce(() => new Promise((_, reject) => { rejectSnapshot = reject; }));
+  vi.mocked(api.getSettings).mockRejectedValueOnce("IPC unavailable");
+  vi.mocked(api.serverStatus).mockResolvedValueOnce({ state: "running", port: 9999 });
+  const { getByRole, queryByRole, getByText } = render(App);
+  releaseListen();
+  await tick();
+  await fireEvent.click(getByRole("button", { name: "Retry" }));
+  await tick();
+  getByText("Overlay live on :7878");
+  rejectSnapshot("Old snapshot failure");
+  await tick();
+  expect(queryByRole("alert")).toBeNull();
+});
+
+test("a delayed startup read cannot replace a newer server status event", async () => {
+  let resolveStatus!: (status: ServerStatus) => void;
+  vi.mocked(api.serverStatus).mockImplementationOnce(() => new Promise((resolve) => { resolveStatus = resolve; }));
+  const { getByText } = render(App);
+  releaseListen();
+  await tick();
+  receiveServerStatus({ state: "running", port: 9000 });
+  await tick();
+  resolveStatus({ state: "running", port: 7878 });
+  await tick();
+  getByText("Overlay live on :9000");
 });
