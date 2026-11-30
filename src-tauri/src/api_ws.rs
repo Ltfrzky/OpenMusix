@@ -300,7 +300,8 @@ mod tests {
         events.extend(state_events(&s, "http://127.0.0.1:7878"));
         events.push(line_event(&s, 10000).unwrap());
         events.push(Event::Idle);
-        let docs = include_str!("../../docs/websocket-api.md");
+        // Windows checkouts may convert the doc to CRLF.
+        let docs = include_str!("../../docs/websocket-api.md").replace("\r\n", "\n");
         let examples: Vec<serde_json::Value> = docs
             .split("```json\n")
             .skip(1)
