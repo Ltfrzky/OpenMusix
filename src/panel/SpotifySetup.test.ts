@@ -118,3 +118,91 @@ test.each(["status", "unmount"])("late connect response cannot restart waiting a
   await vi.advanceTimersByTimeAsync(0);
   expect(vi.getTimerCount()).toBe(0);
 });
+
+test.each(["save", "connect"])("Connect prevents duplicate attempts while %s is pending", async (stage) => {
+  let resolve!: () => void;
+  const pending = new Promise<void>((r) => { resolve = r; });
+  const onSave = vi.fn(async () => { if (stage === "save") await pending; return null; });
+  const connect = vi.mocked(api.spotifyConnect).mockClear();
+  if (stage === "connect") connect.mockImplementationOnce(() => pending);
+  const view = render(SpotifySetup, { settings: clientSettings, onSave });
+  await tick();
+  const input = view.getByPlaceholderText("Client ID");
+  await fireEvent.input(input, { target: { value: "b".repeat(32) } });
+  await fireEvent.keyDown(input, { key: "Enter" });
+  await fireEvent.keyDown(input, { key: "Enter" });
+  expect(onSave).toHaveBeenCalledTimes(1);
+  expect(connect).toHaveBeenCalledTimes(stage === "connect" ? 1 : 0);
+  await fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+  resolve();
+  await tick();
+  expect(view.getByRole("button", { name: "Connect" })).toBeTruthy();
+  expect(connect).toHaveBeenCalledTimes(stage === "connect" ? 1 : 0);
+});
+
+test.each(["save", "connect"])("a failed %s clears waiting and allows retry", async (stage) => {
+  const onSave = vi.fn(async () => stage === "save" ? "Save failed" : null);
+  if (stage === "connect") vi.mocked(api.spotifyConnect).mockRejectedValueOnce("Connect failed");
+  const view = render(SpotifySetup, { settings: clientSettings, onSave });
+  await tick();
+  await fireEvent.input(view.getByPlaceholderText("Client ID"), { target: { value: "b".repeat(32) } });
+  await fireEvent.click(view.getByRole("button", { name: "Connect" }));
+  await tick();
+  expect(view.getByRole("alert").textContent).toContain(stage === "save" ? "Save failed" : "Connect failed");
+  expect((view.getByRole("button", { name: "Connect" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("settings updates preserve the unsaved Client ID", async () => {
+  const view = render(SpotifySetup, { settings: clientSettings, onSave: async () => null });
+  const input = view.getByPlaceholderText("Client ID") as HTMLInputElement;
+  await fireEvent.input(input, { target: { value: "b".repeat(32) } });
+  await view.rerender({ settings: { ...clientSettings, port: 9000 } });
+  expect(input.value).toBe("b".repeat(32));
+  await view.rerender({ settings: { ...clientSettings, spotifyClientId: "c".repeat(32) } });
+  expect(input.value).toBe("b".repeat(32));
+  await fireEvent.click(view.getByRole("button", { name: "Connect" }));
+  await tick();
+  await view.rerender({ settings: { ...clientSettings, spotifyClientId: "d".repeat(32) } });
+  expect(input.value).toBe("d".repeat(32));
+});
+
+test("status read failures appear inline, including event refreshes", async () => {
+  vi.mocked(api.spotifyStatus).mockRejectedValueOnce("Status unavailable");
+  const view = render(SpotifySetup, { settings, onSave: async () => null });
+  expect((await view.findByRole("alert")).textContent).toContain("Status unavailable");
+  vi.mocked(api.spotifyStatus).mockRejectedValueOnce("Refresh unavailable");
+  vi.mocked(onSpotifyStatus).mock.calls.at(-1)![0](true);
+  await tick();
+  expect(await view.findByText("Refresh unavailable")).toBeTruthy();
+});
+
+test.each([false, true])("listener rejection is handled (after unmount: %s)", async (unmount) => {
+  let reject!: (reason: string) => void;
+  vi.mocked(onSpotifyStatus).mockImplementationOnce(() => new Promise((_resolve, r) => { reject = r; }));
+  const view = render(SpotifySetup, { settings, onSave: async () => null });
+  if (unmount) view.unmount();
+  reject("Listener unavailable");
+  await tick();
+  if (!unmount) expect((await view.findByRole("alert")).textContent).toContain("Listener unavailable");
+});
+
+test("a rejected save clears waiting and preserves the Client ID draft", async () => {
+  const view = render(SpotifySetup, { settings: clientSettings, onSave: vi.fn().mockRejectedValue("Save unavailable") });
+  const input = view.getByPlaceholderText("Client ID") as HTMLInputElement;
+  await fireEvent.input(input, { target: { value: "b".repeat(32) } });
+  await fireEvent.click(view.getByRole("button", { name: "Connect" }));
+  expect(await view.findByText("Save unavailable")).toBeTruthy();
+  expect((view.getByRole("button", { name: "Connect" }) as HTMLButtonElement).disabled).toBe(false);
+  await view.rerender({ settings: { ...clientSettings, port: 9000 } });
+  expect(input.value).toBe("b".repeat(32));
+});
+
+test("listener disposal rejection is handled", async () => {
+  const off = vi.fn().mockRejectedValue("Could not dispose listener");
+  vi.mocked(onSpotifyStatus).mockResolvedValueOnce(off);
+  const view = render(SpotifySetup, { settings, onSave: async () => null });
+  await tick();
+  view.unmount();
+  await tick();
+  expect(off).toHaveBeenCalledTimes(1);
+});

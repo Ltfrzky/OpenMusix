@@ -7,16 +7,32 @@
 
   let packs: PackInfo[] = $state([]);
   let errors: Partial<Record<RomanLang, string>> = $state({});
+  let packRevision = 0;
+  let refreshRevision = 0;
+  let destroyed = false;
+
+  async function refresh() {
+    const request = ++refreshRevision;
+    const before = packRevision;
+    try {
+      const value = await api.listPacks();
+      if (!destroyed && request === refreshRevision && before === packRevision) packs = value;
+    } catch {}
+  }
 
   onMount(() => {
-    api.listPacks().then((p) => (packs = p)).catch(() => {});
     const offs = [
       onPackProgress(({ id, pct }) => {
+        packRevision++;
         packs = packs.map((p) => (p.id === id ? { id: p.id, label: p.label, size: p.size, state: "installing", pct } : p));
       }),
-      onPacksChanged((p) => (packs = p)),
+      onPacksChanged((p) => { packRevision++; packs = p; }),
     ];
-    return () => offs.forEach((o) => o.then((un) => un()).catch(() => {}));
+    Promise.all(offs).then(() => { if (!destroyed) return refresh(); }).catch(() => {});
+    return () => {
+      destroyed = true;
+      offs.forEach((o) => o.then((un) => un()).catch(() => {}));
+    };
   });
 
   let saveError: string | null = $state(null);
@@ -31,10 +47,11 @@
     } catch (e) {
       errors = { ...errors, [id]: String(e) };
     }
-    packs = await api.listPacks().catch(() => packs);
+    await refresh();
   }
 
   function install(id: RomanLang) {
+    packRevision++;
     packs = packs.map((p) => (p.id === id ? { id: p.id, label: p.label, size: p.size, state: "installing", pct: 0 } : p));
     return act(id, api.installPack);
   }

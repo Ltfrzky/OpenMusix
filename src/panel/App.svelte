@@ -75,17 +75,22 @@
   let pending: Partial<Settings> = {};
   let timer: ReturnType<typeof setTimeout> | undefined;
   let revision = 0;
+  let tokenRequest = 0;
+  let tokenApplied = 0;
   const edited: Partial<Record<keyof Settings, number>> = {};
   function edit(patch: Partial<Settings>) {
     if (!settings) return;
     settings = { ...settings, ...patch };
     for (const key of Object.keys(patch) as (keyof Settings)[]) edited[key] = ++revision;
   }
-  function accept(saved: Settings, sent: number) {
+  function accept(saved: Settings, sent: number, tokenSent: number) {
     const local: Partial<Settings> = {};
     for (const key of Object.keys(edited) as (keyof Settings)[]) {
       if (edited[key]! > sent || key in pending) Object.assign(local, { [key]: settings![key] });
     }
+    // Credentials stay confirmed, but older requests cannot restore a revoked token.
+    if (tokenSent < tokenApplied) local.apiToken = settings!.apiToken;
+    else tokenApplied = tokenSent;
     settings = { ...saved, ...local };
   }
   async function save(patch: Partial<Settings>): Promise<string | null> {
@@ -95,13 +100,14 @@
     delete optimistic.apiToken;
     edit(optimistic);
     const sent = revision;
+    const tokenSent = ++tokenRequest;
     try {
-      accept(await api.updateSettings(patch), sent);
+      accept(await api.updateSettings(patch), sent, tokenSent);
       return null;
     } catch (e) {
       let error = String(e);
       try {
-        accept(await api.getSettings(), sent);
+        accept(await api.getSettings(), sent, tokenSent);
       } catch (reloadError) {
         error += ` (Could not reload settings: ${String(reloadError)})`;
       }
@@ -163,9 +169,10 @@
   let forgetApplied = 0;
   async function forgetTrack(key: string) {
     const sent = revision;
+    const tokenSent = ++tokenRequest;
     const request = ++forgetIssued;
     const saved = await api.forgetTrack(key);
-    accept(saved, sent);
+    accept(saved, sent, tokenSent);
     if (request > forgetApplied) {
       forgetApplied = request;
       // Commands run serially: a later forget includes earlier removals.
@@ -176,8 +183,9 @@
   async function openSettings() {
     tab = "settings";
     const sent = revision;
+    const tokenSent = ++tokenRequest;
     try {
-      accept(await api.getSettings(), sent);
+      accept(await api.getSettings(), sent, tokenSent);
     } catch (e) {
       actionError = String(e);
     }
