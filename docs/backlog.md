@@ -358,6 +358,98 @@ Audit of `feat/improvement-loop` @ `5f6e775` (2026-11-30), after Sprints 1–4. 
   - Cargo tests: a second export for the same track fails and leaves the first file byte-identical; exporting plain or instrumental lyrics is rejected.
   - Vitest: the button is hidden unless lyrics are synced, calls the command once, shows the success note, and shows an inline error when the call rejects.
 
+
+## Sprint 6
+
+Audit of `feat/improvement-loop` @ `0eada32` (2026-11-30), after Sprints 1–5. Focus: the overlay (`src/overlay`, `src/lib`), panel components earlier sprints skipped (StyleEditor, OffsetControls, ModeToggle, SettingsView), title normalization, the Spotify poller, and one small read-only HTTP feature. Every item is covered by `cargo test` or Vitest and needs no real player or OBS. The seven items touch different files, so they can run in any order; independent, non-risky items come first. **RISKY** items need the extra review pass. B-8 stays open (it needs a real player).
+
+| ID | Title | Type | Pri | Effort | Risk | Files |
+|----|-------|------|-----|--------|------|-------|
+| B-14 | Focus "Lines shown" shows one extra line for even values | Bug | P1 | S | | `overlay/FocusView.svelte`, `overlay/focusLook.ts` (new) |
+| B-16 | Picking the "Other lines" colour resets its transparency | Bug | P2 | S | | `panel/StyleEditor.svelte` |
+| I-13 | Overlay survives bad style values and bad endpoint input | Improvement | P2 | S | | `overlay/styleVars.ts`, `overlay/endpoints.ts`, `lib/ws.ts` |
+| I-15 | Keyboard and screen-reader gaps in Timing, layout toggle and Settings | Improvement | P2 | S | | `panel/OffsetControls.svelte`, `panel/ModeToggle.svelte`, `panel/SettingsView.svelte` |
+| B-15 | Nested brackets leave a stray `)` in the cleaned title | Bug | P1 | S | RISKY | `normalize.rs` |
+| I-14 | A stale Spotify sample keeps the overlay "playing" after the connection drops | Improvement | P2 | M | RISKY | `playback/spotify.rs` |
+| F-7 | `/currentline.txt`: the current lyric line as plain text for OBS | Feature | P2 | M | RISKY | `server.rs`, `panel/ObsUrl.svelte`, `README.md` |
+
+### B-14 · Focus "Lines shown" shows one extra line for even values
+- **Type:** Bug · **Priority:** P1 · **Effort:** S · **Risk:** not risky (presentation only; no timing change)
+- **Files:** `src/overlay/FocusView.svelte`, `src/overlay/focusLook.ts` (new pure helper) with a Vitest file, `src/overlay/FocusView.test.ts`
+- **Rationale:** `FocusView` derives `half = floor(lineCount / 2)` (`src/overlay/FocusView.svelte:31`) and hides a line only when `|i - anchor| > half` (`:56`). That shows `2 * half + 1` lines, always an odd number: the slider's 2 shows 3 lines, 4 shows 5, 6 shows 7, 8 shows 9. The label says "Lines shown" (`src/panel/StyleEditor.svelte:80`), and the Widget view does it right (`WidgetView.svelte:30` slices exactly `lineCount`). No overlay test mentions `lineCount`, so it was never checked.
+- **Proposed change:** Move the look rule into a pure `lineLook(i, anchor, lineCount) -> { scale, opacity }` in `focusLook.ts` and show exactly `lineCount` lines around the current one: `before = floor((n - 1) / 2)` lines above and `after = n - 1 - before` below (2 = current plus next, 4 = one above and two below; odd values are unchanged). Lines outside that window get `scale(0.6); opacity: 0`. Keep the existing scale and opacity steps by distance and the `index < 0` special case for the first line. `FocusView` calls the helper; no markup change.
+- **Acceptance criteria:**
+  - Vitest on `lineLook`: for n = 1..9, over a long list with the current line in the middle, exactly n lines have opacity above 0; for odd n the window is symmetric; for n = 2 the visible lines are the current and the next.
+  - Vitest on `FocusView`: with `lineCount: 4` and 20 lines exactly four `.om-line` elements have non-zero opacity; with `lineCount: 7` seven (unchanged).
+  - Existing `FocusView` tests pass; the preset line counts (7, 3, 5) look the same as before.
+
+### B-16 · Picking the "Other lines" colour resets its transparency
+- **Type:** Bug · **Priority:** P2 · **Effort:** S · **Risk:** not risky (one colour string)
+- **Files:** `src/panel/StyleEditor.svelte` (module script and the picker), new `src/panel/StyleEditor.test.ts`
+- **Rationale:** The "Other lines" picker calls `withAlpha(e.currentTarget.value, 0.45)` (`src/panel/StyleEditor.svelte:87`) with a fixed alpha, but the built-in looks use others (Glass 0.55, Neon 0.4, `src/lib/presets.ts`). Touching the colour on Glass drops its dim lines from 0.55 to 0.45, and `set` (`:18`) flips the preset to "custom". `toHex` (`:126-132`) also falls back to white for anything but `#rgb`, `#rrggbb` or `rgb(a)`, so a hand-edited `#rrggbbaa` or `hsl(...)` shows a white swatch and the next edit silently replaces the value.
+- **Proposed change:** Add `alphaOf(c: string): number` (the alpha in `rgba(...)` or `#rrggbbaa`, else 1) and let `toHex` read `#rrggbbaa`. The picker keeps the current alpha, `withAlpha(hex, alphaOf(style.dimColor))`, and uses 0.45 only when the current value has no alpha. No change to the saved format.
+- **Acceptance criteria:**
+  - Vitest on the helpers: `alphaOf("rgba(244,244,245,0.55)")` is 0.55, `alphaOf("#fff")` is 1, `alphaOf("#ffffff80")` is about 0.5; `toHex("#11223344")` is `#112233`; the existing `toHex` and `withAlpha` cases still pass.
+  - Vitest on the component: with the Glass look, changing "Other lines" calls `onChange` with `rgba(r,g,b,0.55)`; with a colour that has no alpha it uses 0.45.
+
+### I-13 · Overlay survives bad style values and bad endpoint input
+- **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (frontend only; falls back to values the overlay already uses)
+- **Files:** `src/overlay/styleVars.ts`, `src/overlay/endpoints.ts`, `src/lib/ws.ts`, and their Vitest files
+- **Rationale:** Three crash or garble paths, none tested:
+  1. `cssText` (`src/overlay/styleVars.ts:27-29`) joins values with `; ` into an inline `style` attribute. `textColor`, `highlightColor`, `dimColor` and `fontFamily` are free strings; `Style::clamp` (`src-tauri/src/settings.rs:110-113`) only limits size and line count. A hand-edited colour such as `red; position: fixed; inset: 0`, or a font name containing `;`, `}` or a backslash, restyles unrelated parts of the overlay, and an invalid colour renders black text on an OBS scene. `fontStack` (`styleVars.ts:7-11`) strips only `"`.
+  2. `overlayEndpoints` (`src/overlay/endpoints.ts:4`) takes `?port=` unchecked. In the floating window (app origin) `?port=abc` gives `ws://127.0.0.1:abc/ws`, and `new WebSocket(url)` in `connectSnapshots` (`src/lib/ws.ts:12`) throws a `SyntaxError` inside `open()`, so no retry is ever scheduled and the window stays blank.
+  3. The same `open()` has no `try/catch`, so any constructor throw (bad URL, blocked scheme) ends reconnection for good.
+- **Proposed change:** In `styleVars`, accept a colour only if it matches a conservative pattern (`#rgb[a]`, `#rrggbb[aa]`, `rgb()/rgba()/hsl()/hsla()` with numeric arguments, or a bare CSS name of letters) and otherwise fall back to the matching preset value for that mode; strip `;`, `{`, `}`, `\`, `<` and control characters from font family names. In `overlayEndpoints`, use the query port only if it is an integer from 1 to 65535, else 7878. In `connectSnapshots`, wrap `new WebSocket` in `try/catch` and treat a throw like a close (report disconnected, schedule the backoff retry).
+- **Acceptance criteria:**
+  - Vitest: `styleVars` with `textColor: "red; position:fixed"` returns the preset colour; `#FF8800` and `rgba(1,2,3,0.5)` come back unchanged; a font family `Evil";}body{x` yields a stack with no `;` or `}`; no returned value contains `;`. Existing `styleVars` tests pass.
+  - Vitest: `overlayEndpoints` with app origin and `?port=abc`, `?port=0`, `?port=70000` or `?port=8080abc` uses 7878; `?port=8080` uses 8080; served pages are unchanged.
+  - Vitest: with a `WebSocket` stub that throws on the first construction and works on the second, `connectSnapshots` reports disconnected, retries after the backoff delay (fake timers), then connects and delivers a snapshot; `dispose` stops further retries.
+
+### I-15 · Keyboard and screen-reader gaps in Timing, layout toggle and Settings
+- **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (panel markup and handlers only)
+- **Files:** `src/panel/OffsetControls.svelte`, `src/panel/ModeToggle.svelte`, `src/panel/SettingsView.svelte`, and their Vitest files
+- **Rationale:**
+  - The only way to reset the "All songs" offset is a double-click on the slider (`src/panel/OffsetControls.svelte:42`); keyboard and touch users cannot, and nothing says it exists. The sliders expose only a bare number to screen readers, while the visible text is "+100 ms" (the `fmt` helper at `:11`). The per-song nudge is a coarse ±100 ms (`:50-51`), too large for fine alignment.
+  - `ModeToggle` declares `role="radiogroup"` and `role="radio"` (`src/panel/ModeToggle.svelte:12-14`) but both buttons keep the default tab stop and there is no arrow-key handling a radio group is expected to have.
+  - `SettingsView.run` starts a 2 s timeout for every message and never cancels the previous one (`src/panel/SettingsView.svelte:81-89`), so two quick actions ("Opened", then "Cache cleared") clear the second message early; the `toast` span (`:139`) has no live region, so screen readers never announce it. `portNote` (`:51`) keeps the old "Now on 9000…" text after the user edits the field again.
+- **Proposed change:** Add a "Reset" button beside the "All songs" value (disabled at 0; keep the double-click). Give both sliders `aria-valuetext` equal to the displayed text. Add ±20 ms buttons beside ±100, using the existing `nudge_track_offset` command (no backend change). In `ModeToggle`, use a roving tabindex (the selected option `tabindex=0`, the other `-1`) with Left/Right/Up/Down to move and select. In `SettingsView`, keep one timer, clear it before starting a new one and on destroy, give the toast `role="status"`, and clear `portNote` when the draft changes. Do not touch `StyleEditor.svelte` (B-16 owns it).
+- **Acceptance criteria:**
+  - Vitest: clicking "Reset" calls `onGlobal(0)`; the button is disabled at 0; the slider has `aria-valuetext="+150 ms"` for 150; the ±20 buttons invoke `nudge_track_offset` with `deltaMs` ±20 and are disabled with no track.
+  - Vitest: in `ModeToggle`, ArrowRight on Focus calls `onChange("widget")`; Focus has `tabindex="-1"` and Widget `0` once Widget is selected; ArrowLeft wraps; other keys do nothing.
+  - Vitest (fake timers): two actions 1 s apart keep the second message visible until 2 s after the second one; the toast has `role="status"`; editing the port field clears an earlier "Now on …" note.
+  - Existing OffsetControls, App and SettingsView tests pass.
+
+### B-15 · Nested brackets leave a stray `)` in the cleaned title — **RISKY** (track keys)
+- **Type:** Bug · **Priority:** P1 · **Effort:** S · **Risk:** RISKY: `clean_title` feeds `track_key`, so a changed result changes the key behind saved offsets, hidden songs and the lyrics cache
+- **Files:** `src-tauri/src/normalize.rs`
+- **Rationale:** `BRACKETS` (`src-tauri/src/normalize.rs:7-8`, applied at `:54`) is `\s*[\(\[（［][^\)\]）］]*[\)\]）］]`, which cannot match across an inner closing bracket. For `Song (Live (Remastered))` it removes ` (Live (Remastered)` and leaves the last `)`, so `clean_title` returns `Song )`. The LRCLIB query, the title guard and the saved key (`artist|song )`) all use the broken text. Real titles that nest: `Song (feat. X (JP))`, `曲名（TV Size（Anime Ver.））`, `Song [Live (2019)]`. The tests (`:111-133`) cover one level only.
+- **Proposed change:** Replace the regex strip with a small scanner `strip_brackets(&str) -> String` that removes a bracketed group including nested groups, tracking depth with a counter, and leaves an unmatched opener or closer untouched (`Song (` and `Song )` are not mangled). Keep the current whitespace behaviour (the leading `\s*` goes with the group) and the "keep the original if nothing is left" rule. `clean_stored_track_key` (`:79`) calls the same helper so stored and live keys come from one function. No settings migration: a saved offset or hidden flag for a nested-bracket title was keyed with the stray `)` and will no longer match; it shows up in Saved songs where it can be forgotten. This is rare; say so in the PR.
+- **Acceptance criteria:**
+  - Cargo tests: `clean_title("Song (Live (Remastered))", "A")`, `"Song [Live (2019)]"` and `"曲名（TV Size（Anime Ver.））"` give `Song`, `Song`, `曲名`; `"Song (feat. X (JP)) - Remastered 2011"` gives `Song`; unmatched `"Song ("` and `"Song )"` come back unchanged apart from whitespace collapse; `"(Intro)"` still returns `(Intro)`.
+  - Cargo test: `track_key` for `Song (Live (Remastered))` equals `track_key` for `Song`.
+  - All existing `normalize`, `settings` migration and lyrics matching tests pass unchanged (single-level brackets give the same key as before).
+
+### I-14 · A stale Spotify sample keeps the overlay "playing" after the connection drops — **RISKY** (timing / source state)
+- **Type:** Improvement · **Priority:** P2 · **Effort:** M · **Risk:** RISKY: changes what the poller publishes to the merge logic; a wrong rule could drop a good sample or flicker the overlay
+- **Files:** `src-tauri/src/playback/spotify.rs`
+- **Rationale:** The poller publishes only after a successful poll (`publish_poll`, `src-tauri/src/playback/spotify.rs:119-129`). `Failed`, `Unauthorized` and `RateLimited` only set a back-off (`:171-173`), so the last published snapshot stays in the merger. While its `is_playing` is true it keeps counting forward (`playback/merger.rs:39-41`, and the overlay clock extrapolates). With the PC idle (Spotify on a phone), a lost connection or a long 429 leaves the overlay scrolling lyrics for a song that may have stopped minutes ago, and `/nowplaying.txt` keeps naming it. A clean 204 already clears it (`parse_currently_playing`), so only the error paths linger. No test covers this.
+- **Proposed change:** Track the time of the last successful poll (an `Instant` that tests can supply). Add a pure `is_stale(age: Duration, playing: bool) -> bool` with a constant `STALE_AFTER` of 45 s (about 20 missed 2 s polls; a longer `Retry-After` does not extend it). When the last published snapshot is `Some` and playing and the age exceeds `STALE_AFTER`, publish `PlaybackEvent::Spotify(None)` once (the `last` baseline becomes `Some(None)`); publish the next real sample normally when polling recovers. A paused snapshot never expires (it does not advance). The rest of the loop, including the wake and `spotify_used` logic, is unchanged.
+- **Acceptance criteria:**
+  - Cargo tests: `is_stale` is false just under the limit, true just over, and false when paused.
+  - Cargo test (next to the existing `publish_poll` tests): after a playing sample and an outage longer than the limit, exactly one `Spotify(None)` is sent, not one per poll; a playing sample after recovery is then published and is not suppressed by the drift check.
+  - Cargo test: a successful poll resets the age, so a slow but working connection never expires.
+  - Existing Spotify and merger tests pass.
+
+### F-7 · `/currentline.txt`: the current lyric line as plain text for OBS — **RISKY** (new HTTP route)
+- **Type:** Feature · **Priority:** P2 · **Effort:** M · **Risk:** RISKY: a new route behind the existing Host guard, plus server-side timing math
+- **Files:** `src-tauri/src/server.rs`, `src/panel/ObsUrl.svelte` (one row) and its test, `README.md` (one sentence next to `/nowplaying.txt`)
+- **Rationale:** F-4 added `/nowplaying.txt` for OBS Text sources, but the next thing streamers ask for is the line being sung, in their own font and effects (a text source that reads a URL, or a bot). Today that needs the WebSocket and a script. The data is already in the snapshot behind `/api/nowplaying` (`src-tauri/src/server.rs:137-150`): synced lyrics, both offsets, the clock sample and the F-2 hide flag.
+- **Proposed change:** A pure `current_line(&Snapshot, now_ms) -> String` in `server.rs`: empty unless a track is playing or paused with `Ready` synced lyrics and `lyrics_hidden` is false. Position is `position_ms` plus elapsed time (only while playing) plus `global_offset_ms` plus `track_offset_ms`, clamped to at least 0, the same rule as the overlay (`src/lib/timing.ts` `effectivePosition`, without the easing). The line is the last one with `time_ms <= position` (empty before the first line), with whitespace collapsed to one line. `GET /currentline.txt` returns it with `Cache-Control: no-store`, registered inside the existing `router` below `guard_host`. No JSON variant, no CORS headers, no WebSocket change.
+- **Acceptance criteria:**
+  - Cargo tests on `current_line`: before the first line gives `""`; exactly at a line's time gives that line; between lines gives the earlier one; paused does not advance with `now_ms`; plain, instrumental, loading, error, hidden and nothing playing all give `""`; a positive track offset shows a line earlier (the panel's "positive shows lines earlier"); a line with newlines or tabs is collapsed to one line; a large negative offset clamps to the start.
+  - Router test in the existing `server` test style: `/currentline.txt` returns 200 with the line for a Ready snapshot and an empty body when idle; a request with `Host: evil.example` gets 403.
+  - Vitest: the "Now playing" block in `ObsUrl` lists a third row `http://127.0.0.1:{port}/currentline.txt` with a working copy button; the existing rows and tests are unchanged.
+
 ---
 
 ### Notes for the engineer
