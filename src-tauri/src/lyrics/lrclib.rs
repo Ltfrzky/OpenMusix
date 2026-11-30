@@ -66,7 +66,7 @@ impl LrclibClient {
     }
 
     /// GET returning `Ok(None)` on 404 and `Err` on transport/5xx/parse failure.
-    async fn fetch<T: serde::de::DeserializeOwned>(&self, url: Url) -> Result<Option<T>, LyricsError> {
+    async fn fetch(&self, url: Url) -> Result<Option<serde_json::Value>, LyricsError> {
         let resp = self.http.get(url).send().await.map_err(|e| LyricsError::Network(e.to_string()))?;
         let status = resp.status();
         if status == reqwest::StatusCode::NOT_FOUND {
@@ -75,13 +75,16 @@ impl LrclibClient {
         if !status.is_success() {
             return Err(LyricsError::Network(format!("HTTP {status}")));
         }
-        resp.json::<T>().await.map(Some).map_err(|e| LyricsError::Network(e.to_string()))
+        resp.json::<serde_json::Value>().await.map(Some).map_err(|e| LyricsError::Network(e.to_string()))
     }
 
     async fn search(&self, q: &Track, title: &str, artist: &str) -> Result<Vec<LrclibRecord>, LyricsError> {
         let params = [("track_name", title.to_string()), ("artist_name", artist.to_string())];
-        let found = self.fetch::<Vec<LrclibRecord>>(self.url("/api/search", &params)).await?.unwrap_or_default();
-        let mut passing: Vec<_> = found.into_iter().filter(|r| passes_guard(q, r, true)).collect();
+        let Some(found) = self.fetch(self.url("/api/search", &params)).await? else {
+            return Ok(Vec::new());
+        };
+        let found = found.as_array().ok_or_else(|| LyricsError::Network("expected LRCLIB search array".into()))?;
+        let mut passing: Vec<_> = found.iter().filter_map(LrclibRecord::from_value).filter(|r| passes_guard(q, r, true)).collect();
         passing.sort_by_key(|r| rank(q, r));
         Ok(passing)
     }
@@ -100,7 +103,7 @@ impl LrclibClient {
                 params.push(("album_name", a.clone()));
             }
             params.push(("duration", ((d + 500) / 1000).to_string()));
-            if let Some(r) = self.fetch::<LrclibRecord>(self.url("/api/get", &params)).await?
+            if let Some(r) = self.fetch(self.url("/api/get", &params)).await?.as_ref().and_then(LrclibRecord::from_value)
                 && passes_guard(q, &r, false) {
                     match to_result(&r) {
                         res @ LyricsResult::Synced(_) => return Ok(res),
@@ -208,6 +211,49 @@ mod tests {
     }
     async fn client(s: &MockServer) -> LrclibClient { LrclibClient::new(Url::parse(&s.uri()).unwrap()) }
     fn song() -> Track { trk("Song", "Artist", Some(200_000)) }
+
+    #[tokio::test]
+    async fn search_keeps_valid_records_beside_null_duration() {
+        let s = MockServer::start().await;
+        Mock::given(method("GET")).and(path("/api/get"))
+            .respond_with(ResponseTemplate::new(404)).expect(1).mount(&s).await;
+        let mut odd = body("Song", 200.0, Some("[00:01.00]wrong"), false);
+        odd["duration"] = json!(null);
+        Mock::given(method("GET")).and(path("/api/search"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                odd, body("Song", 200.0, Some("[00:01.00]right"), false)
+            ]))).expect(1).mount(&s).await;
+        let result = client(&s).await.lookup(&song()).await.unwrap();
+        assert!(matches!(result, LyricsResult::Synced(ref lines) if lines[0].text == "right"));
+    }
+
+    #[tokio::test]
+    async fn malformed_records_are_not_found() {
+        let s = MockServer::start().await;
+        let mut odd = body("Song", 200.0, Some("[00:01.00]wrong"), false);
+        odd["artistName"] = json!(null);
+        Mock::given(method("GET")).and(path("/api/get"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&odd)).expect(1).mount(&s).await;
+        Mock::given(method("GET")).and(path("/api/search"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([odd]))).expect(1).mount(&s).await;
+        assert_eq!(client(&s).await.lookup(&song()).await.unwrap(), LyricsResult::NotFound);
+    }
+
+    #[tokio::test]
+    async fn invalid_bodies_and_search_server_errors_remain_network_errors() {
+        for response in [
+            ResponseTemplate::new(200).set_body_string("not json"),
+            ResponseTemplate::new(200).set_body_json(json!({})),
+            ResponseTemplate::new(503),
+        ] {
+            let s = MockServer::start().await;
+            Mock::given(method("GET")).and(path("/api/get"))
+                .respond_with(ResponseTemplate::new(404)).expect(1).mount(&s).await;
+            Mock::given(method("GET")).and(path("/api/search"))
+                .respond_with(response).expect(1).mount(&s).await;
+            assert!(matches!(client(&s).await.lookup(&song()).await, Err(LyricsError::Network(_))));
+        }
+    }
 
     #[tokio::test]
     async fn get_hit_returns_synced() {

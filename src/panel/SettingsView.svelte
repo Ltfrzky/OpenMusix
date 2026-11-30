@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Settings } from "../lib/types";
-  import type { Snippet } from "svelte";
+  import { onDestroy, type Snippet } from "svelte";
   import { api } from "./api";
   import SavedSongs from "./SavedSongs.svelte";
   import RomanizationSection from "./RomanizationSection.svelte";
@@ -15,6 +15,7 @@
 
   let portDraft = $state(0);
   let portInput: HTMLInputElement | undefined = $state();
+  let portRevision = 0;
   let portNote: string | null = $state(null);
   let hotkeyError: string | null = $state(null);
   type HotkeyField = "hotkey" | "nudgeEarlierHotkey" | "nudgeLaterHotkey";
@@ -25,6 +26,13 @@
   ];
   let recording = $state<HotkeyField | null>(null);
   let toast: string | null = $state(null);
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let actionRevision = 0;
+  onDestroy(() => {
+    clearTimeout(toastTimer);
+    actionRevision++;
+    portRevision++;
+  });
   let saveError: string | null = $state(null);
   async function saveToggle(patch: Partial<Settings>) {
     saveError = await onSave(patch);
@@ -47,7 +55,9 @@
       return;
     }
     if (p === settings.port) return;
+    const revision = ++portRevision;
     const e = await onSave({ port: p });
+    if (revision !== portRevision) return;
     portNote = e ?? `Now on ${p}. Update the URL in your OBS Browser Source and, if connected, the Spotify redirect URI.`;
   }
 
@@ -79,13 +89,18 @@
   }
 
   async function run(fn: () => Promise<unknown>, done: string) {
+    const revision = ++actionRevision;
+    let message: string;
     try {
       await fn();
-      toast = done;
+      message = done;
     } catch (e) {
-      toast = String(e);
+      message = String(e);
     }
-    setTimeout(() => (toast = null), 2000);
+    if (revision !== actionRevision) return;
+    clearTimeout(toastTimer);
+    toast = message;
+    toastTimer = setTimeout(() => (toast = null), 2000);
   }
 </script>
 
@@ -96,7 +111,7 @@
     <div class="field">
       <label for="port">Local port</label>
       <div class="inline">
-        <input id="port" type="number" min="1" max="65535" bind:value={portDraft} bind:this={portInput} onkeydown={(e) => e.key === "Enter" && applyPort()} />
+        <input id="port" type="number" min="1" max="65535" bind:value={portDraft} bind:this={portInput} oninput={() => { portNote = null; portRevision++; }} onkeydown={(e) => e.key === "Enter" && applyPort()} />
         <button class="btn" onclick={applyPort} disabled={portDraft === settings.port}>Apply</button>
       </div>
       <p class="hint">{portNote ?? "OBS and the Spotify redirect use this port. Default 7878."}</p>
@@ -136,7 +151,7 @@
     <div class="actions">
       <button class="btn" onclick={() => run(api.openLyricsFolder, "Opened")}><span class="icon">folder_open</span>Open lyrics folder</button>
       <button class="btn" onclick={() => run(api.clearCache, "Cache cleared")}><span class="icon">delete_sweep</span>Clear lyrics cache</button>
-      {#if toast}<span class="hint">{toast}</span>{/if}
+      <span class="hint" role="status">{toast}</span>
     </div>
   </section>
 

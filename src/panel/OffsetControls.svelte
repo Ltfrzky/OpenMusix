@@ -29,7 +29,10 @@
 
   <div class="row">
     <label for="global">All songs</label>
-    <output class="num">{fmt(globalOffsetMs)}</output>
+    <div class="global-value">
+      <output class="num">{fmt(globalOffsetMs)}</output>
+      <button class="btn ghost" aria-label="Reset all songs" disabled={globalOffsetMs === 0} onclick={() => onGlobal(0)}>Reset</button>
+    </div>
   </div>
   <input
     id="global"
@@ -38,6 +41,7 @@
     max="2000"
     step="50"
     value={globalOffsetMs}
+    aria-valuetext={fmt(globalOffsetMs)}
     oninput={(e) => onGlobal(Number((e.currentTarget as HTMLInputElement).value))}
     ondblclick={() => onGlobal(0)}
   />
@@ -48,6 +52,8 @@
   </div>
   <div class="nudges">
     <button class="btn" disabled={!hasTrack} onclick={() => nudge(-100)} aria-label="−100 ms">−100</button>
+    <button class="btn" disabled={!hasTrack} onclick={() => nudge(-20)} aria-label="−20 ms">−20</button>
+    <button class="btn" disabled={!hasTrack} onclick={() => nudge(20)} aria-label="+20 ms">+20</button>
     <button class="btn" disabled={!hasTrack} onclick={() => nudge(100)} aria-label="+100 ms">+100</button>
     <button class="btn ghost" disabled={!hasTrack || trackOffsetMs === 0} onclick={() => timing("reset_track_offset")}>Reset</button>
   </div>
@@ -61,6 +67,11 @@
     align-items: baseline;
     margin-bottom: var(--sp-2);
   }
+  .global-value {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
+  }
   .row.track {
     margin-top: var(--sp-4);
   }
@@ -71,7 +82,7 @@
   }
   .nudges {
     display: grid;
-    grid-template-columns: 1fr 1fr auto;
+    grid-template-columns: repeat(4, 1fr) auto;
     gap: var(--sp-2);
   }
 </style>

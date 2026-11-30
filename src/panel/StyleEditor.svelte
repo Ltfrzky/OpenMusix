@@ -84,7 +84,7 @@
     <div class="colors wide">
       <label class="color"><input type="color" value={style.highlightColor} oninput={(e) => set("highlightColor", e.currentTarget.value)} /><span>Current line</span></label>
       <label class="color"><input type="color" value={style.textColor} oninput={(e) => set("textColor", e.currentTarget.value)} /><span>Text</span></label>
-      <label class="color"><input type="color" value={toHex(style.dimColor)} oninput={(e) => set("dimColor", withAlpha(e.currentTarget.value, 0.45))} /><span>Other lines</span></label>
+      <label class="color"><input type="color" value={toHex(style.dimColor)} oninput={(e) => set("dimColor", withAlpha(e.currentTarget.value, alphaOf(style.dimColor, 0.45)))} /><span>Other lines</span></label>
     </div>
 
     <div class="field wide">
@@ -122,13 +122,19 @@
 </section>
 
 <script lang="ts" module>
-  /** Best-effort conversion of `#rgb`, `#rrggbb` or `rgba(r,g,b,a)` to `#rrggbb` for <input type=color>. */
+  /** Best-effort conversion of `#rgb`, `#rrggbb`, `#rrggbbaa` or `rgba(r,g,b,a)` to `#rrggbb` for <input type=color>. */
   export function toHex(c: string): string {
-    if (/^#[0-9a-f]{6}$/i.test(c)) return c;
+    if (/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(c)) return c.slice(0, 7);
     if (/^#[0-9a-f]{3}$/i.test(c)) return "#" + [...c.slice(1)].map((x) => x + x).join("");
     const m = c.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
     if (!m) return "#ffffff";
     return "#" + m.slice(1, 4).map((n) => Number(n).toString(16).padStart(2, "0")).join("");
+  }
+  /** Read explicit alpha, using the fallback only for colours without alpha. */
+  export function alphaOf(c: string, fallback = 1): number {
+    if (/^#[0-9a-f]{8}$/i.test(c)) return parseInt(c.slice(7), 16) / 255;
+    const m = c.match(/^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*(\d*\.?\d+)\s*\)$/i);
+    return m ? Number(m[1]) : fallback;
   }
   export function withAlpha(hex: string, a: number): string {
     const n = parseInt(hex.slice(1), 16);

@@ -81,7 +81,7 @@
     class:idle={disconnected || np === null}
     class:paused={np !== null && !np.isPlaying}
     class:preview
-    style={cssText(styleVars(style, { fit }))}
+    style={cssText(styleVars(style, { fit, mode }))}
   >
     {#if np}
       {#if mode === "focus"}

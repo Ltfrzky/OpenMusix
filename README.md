@@ -36,6 +36,8 @@ Then play a song. The app's Live tab shows it within a few seconds.
 
 The background is transparent. To keep one layout in a scene regardless of the switch, add `?mode=focus` or `?mode=widget` to the URL. The Live tab has copy buttons for all three URLs.
 
+For URL readers and bots, `/nowplaying.txt` returns the song title and artist, and `/currentline.txt` returns the current synced lyric line with timing offsets applied (empty when idle, hidden, or synced lyrics are unavailable).
+
 The overlay only listens on `127.0.0.1`, so OBS has to run on the same PC.
 
 ## Add it to TikTok LIVE Studio
@@ -52,6 +54,8 @@ If LIVE Studio still calls the link invalid, set the port to **80** in Settings.
 ## Your own lyrics
 
 Settings → **Open lyrics folder**, then drop in `.lrc` files named `Artist - Title.lrc`. They win over downloaded lyrics. Omit filename-illegal characters (\ / : * ? " < > |) or replace them with underscores, for example `AC_DC - Thunderstruck.lrc` for AC/DC.
+
+Use **Save as .lrc** next to Reload in Now Playing to save synced lyrics as an editable file in this folder; existing files are never overwritten.
 
 Files may be UTF-8 or BOM-marked UTF-16 (LE or BE).
 

@@ -280,6 +280,176 @@ Audit of `feat/improvement-loop` @ `50bd5da` (2026-11-30), after Sprints 1–3. 
   - Vitest: the card lists songs from `trackOffsetsMs` and `hiddenTracks`, renders nothing for empty settings, calls `forget_track` with the row's key, and shows an inline error when the call rejects (the I-6 pattern). "Forget all" calls it once per key, and only after confirming.
   - No change to the settings file format or the migration code.
 
+## Sprint 5
+
+Audit of `feat/improvement-loop` @ `5f6e775` (2026-11-30), after Sprints 1–4. Every item is covered by `cargo test` or Vitest and needs no real player or OBS. Independent items come first, and each item lists the files it touches. I-12 and B-13 both edit `app.rs` (different functions), and B-13 and F-6 both edit `commands.rs`, so run those pairs one after the other. **RISKY** items need the extra review pass. B-8 stays open (it needs a real player).
+
+| ID | Title | Type | Pri | Effort | Risk | Files |
+|----|-------|------|-----|--------|------|-------|
+| B-12 | An empty or unreadable local `.lrc` hides the downloaded lyrics | Bug | P1 | S | | `lyrics/local.rs` |
+| I-11 | One malformed LRCLIB record fails the whole lookup | Improvement | P2 | S | | `lyrics/matching.rs`, `lyrics/lrclib.rs` |
+| I-10 | Salvage settings per array element and per style field | Improvement | P1 | M | RISKY | `settings.rs` |
+| I-12 | Keep retrying lyrics after "Lyrics offline" instead of giving up | Improvement | P2 | S | RISKY | `app.rs` |
+| B-13 | A busy port typed in Settings takes the working overlay offline | Bug | P1 | M | RISKY | `commands.rs`, `app.rs` |
+| F-6 | Save the current synced lyrics as an editable local `.lrc` | Feature | P2 | M | | `lyrics/export.rs` (new), `lyrics/mod.rs`, `commands.rs`, `lib.rs`, `panel/api.ts`, `panel/NowPlayingCard.svelte` |
+
+### B-12 · Done · Sprint 5 · An empty or unreadable local `.lrc` hides the downloaded lyrics
+- **Type:** Bug · **Priority:** P1 · **Effort:** S · **Risk:** not risky (only changes which local file is used; the no-match path is the existing LRCLIB flow)
+- **Files:** `src-tauri/src/lyrics/local.rs` (tests; one wiremock test in `lyrics/mod.rs`)
+- **Rationale:** `find_local` (`src-tauri/src/lyrics/local.rs:48-55`) returns the first name match without checking its content. A blank file (a new text document renamed to `Artist - Song.lrc`, or a file holding only `[ti:]`/`[ar:]` tags) has no timed lines, so line 52 returns `PlainOnly("")`. Local files win (`lyrics/mod.rs:48`), so the overlay shows "No synced lyrics" and the working LRCLIB lyrics are never fetched. Separately, `std::fs::read(&p).ok()?` at `local.rs:48` returns `None` from the whole function when one matching file can't be read (locked by an editor, permission error), so a second matching file is never tried.
+- **Proposed change:** In the loop, `continue` instead of returning when the file can't be read, or when its text is blank after trimming (no timed lines and no plain text). Keep returning `PlainOnly` for a non-blank file without timestamps, as today. If no candidate qualifies the function returns `None`, which falls through to the cache and LRCLIB.
+- **Acceptance criteria:**
+  - Cargo tests in `local.rs`: an empty file and a whitespace-only file named for the song give `None`; a file with only `[ar:X]` tags gives `None`; a plain-text file still gives `PlainOnly` with its text.
+  - Cargo test: two matching files where the first sorted name is empty and the second has lines returns the second's `Synced` lines.
+  - Cargo test: an unreadable match is skipped and the next match is used (create a directory named `A - S.lrc` so `read` fails on every OS, next to a valid `AC DC - S.lrc` style second match).
+  - Cargo test in `lyrics/mod.rs`: with an empty local file and a wiremock LRCLIB that returns synced lyrics, `resolve` returns those lyrics.
+
+### I-11 · Done · Sprint 5 · One malformed LRCLIB record fails the whole lookup
+- **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (the guard is unchanged; a skipped record can only remove candidates)
+- **Files:** `src-tauri/src/lyrics/matching.rs`, `src-tauri/src/lyrics/lrclib.rs`
+- **Rationale:** `fetch` (`src-tauri/src/lyrics/lrclib.rs:69-79`) deserializes the response straight into `Vec<LrclibRecord>`. The record type (`lyrics/matching.rs:10-21`) requires `id`, `track_name` and `artist_name`, and gives `duration` only `#[serde(default)]`, which covers a missing key but not an explicit `null`. One odd record in a `/api/search` array (`"duration": null`, `"artistName": null`) makes the whole body fail to parse, which becomes `LyricsError::Network` (`lrclib.rs:78`). That is retried three times (`app.rs:86`), ends as "Lyrics offline", and is never cached, so the song keeps failing even when the other results are fine. *The code path is certain; how often LRCLIB sends such a record is unknown, so verify with the mock, not the live service.*
+- **Proposed change:** Parse the body as `serde_json::Value` (an array for search, a single object for `/api/get`) and convert each element with a tolerant `LrclibRecord::from_value(&Value) -> Option<LrclibRecord>`: a missing or `null` `duration` becomes `0.0`; a `null` `trackName` or `artistName` skips the record. Skipped elements are logged with `tracing::debug!`. A body that isn't JSON, or isn't an array for search, is still a `Network` error.
+- **Acceptance criteria:**
+  - Cargo tests in `matching.rs`: `from_value` accepts `"duration": null` (gives `0.0`), rejects `"trackName": null`, and parses a normal record exactly as before.
+  - Wiremock tests in `lrclib.rs`: a `/api/search` array with one `duration: null` record and one valid matching record returns the valid record's lyrics. An array whose only record is malformed returns `NotFound`, not `Err`. A body of `not json` still returns `Err(Network)`; a 503 is unchanged.
+  - Existing `lrclib` and `matching` tests pass.
+
+### I-10 · Done · Sprint 5 · Salvage settings per array element and per style field — **RISKY** (settings data)
+- **Type:** Improvement · **Priority:** P1 · **Effort:** M · **Risk:** RISKY: touches settings loading and persisted data
+- **Files:** `src-tauri/src/settings.rs`
+- **Rationale:** I-7's `salvage_settings` (`src-tauri/src/settings.rs:234-256`) recurses only into JSON objects (`:242`). Arrays are treated as one value, so a single bad entry in `hiddenTracks` (a number or `null` from a hand edit or a future format) makes the array fail, and line 249 drops the entire hidden list. Every song the user hid because of wrong lyrics would show its lyrics again on the next start. A second gap sits next to it: `Styles::deserialize` (`:144-149`) calls `merge_onto`, whose `serde_json::from_value(v).unwrap_or(base)` (`:136`) throws away the *whole* style when one field is bad, e.g. `"effect": "glow"` or `"fontSizePx": "big"` resets the user's focus font, colours, size and line count to defaults. That path never errors, so I-7's salvage never sees it.
+- **Proposed change:** (1) In `salvage_settings`, when a value is an array and the whole array is rejected, retry it element by element: keep each element that still deserializes, drop the others, and log the path and the number dropped (never the contents). (2) Make `merge_onto` apply the patch key by key onto the default, with the same try-and-keep approach as `field`, so only the bad key falls back. No change to the file format, `track_keys_migrated`, or the `.bak` and rewrite-once behaviour from I-7. The migration still runs after the salvage, as it does now.
+- **Acceptance criteria:**
+  - Cargo tests: `hiddenTracks: ["a|b", 5, null, "c|d"]` loads as `["a|b", "c|d"]` with `trackOffsetsMs` and `port` intact. A file with only valid arrays loads unchanged. `trackOffsetsMs` with one bad value keeps the others (already true; keep as a regression test).
+  - Cargo tests: `styles.focus` with `"effect":"glow"` keeps its other fields (`fontFamily`, `fontSizePx`, `lineCount`) and uses the default only for `effect`; `styles.widget` is untouched; a valid style round-trips exactly; a non-object `styles.focus` gives the default focus style.
+  - Cargo test: after a salvaged load the file is rewritten once, `.bak` holds the original bytes, and a second load needs no recovery (the I-7 pattern).
+  - Cargo test: legacy migration still runs on salvaged hidden keys (`artist|song(tv size)` mixed with a bad element). Existing `settings` tests pass.
+
+### I-12 · Done · Sprint 5 · Keep retrying lyrics after "Lyrics offline" instead of giving up — **RISKY** (races / async task lifetime)
+- **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** RISKY: a longer-lived background task guarded by the lookup generation
+- **Files:** `src-tauri/src/app.rs`
+- **Rationale:** `resolve_until` stops after the three delays in `RETRY_DELAYS` (5 + 15 + 45 s, `src-tauri/src/app.rs:86`) and returns `LyricsStatus::Error` (`lyrics/mod.rs:78`). The pipeline has already recorded the song as resolved (`app.rs:162`), and `needs_resolve` (`:90-102`) only fires on a new key or a duration change. So a song that starts while Wi-Fi is still coming up (the case the comment on `RETRY_DELAYS` describes), or while LRCLIB is down for a few minutes, stays on "Lyrics offline" until the user presses Reload or the song changes, even though the network came back a minute later.
+- **Proposed change:** After the retry schedule is exhausted and `Error` is published, the lookup task keeps checking: wait `ERROR_RECHECK` (60 s), stop if the generation changed (`is_current()`), otherwise try one `resolve`; on success publish it exactly like a normal result (generation-guarded, then `refresh_roman`). Stop after a fixed number of rechecks (for example 20) so a long outage doesn't poll forever. The interval and cap are parameters of `run_pipeline_with_delays` so tests can use milliseconds. The existing generation counter is the only guard; add no new shared state.
+- **Acceptance criteria:**
+  - Cargo test with wiremock and a short recheck interval: LRCLIB returns 503 for the first calls, then lyrics. The hub shows `Error`, then `Ready`, with no new playback event.
+  - Cargo test: a track change while waiting for a recheck means the old task never publishes (the new track's status is untouched), and the request count on the mock stops growing for the old track.
+  - Cargo test: the cap is respected (the mock sees at most the initial attempts plus the capped rechecks) and `Error` stays published afterwards.
+  - Existing pipeline tests (callers of `run_pipeline_with_delays(..., &[])`) pass, with the new parameters defaulted or set to zero rechecks.
+
+### B-13 · Done · Sprint 5 · A busy port typed in Settings takes the working overlay offline — **RISKY** (HTTP server lifecycle, settings)
+- **Type:** Bug · **Priority:** P1 · **Effort:** M · **Risk:** RISKY: stops and rebinds the overlay server and rewrites a persisted setting
+- **Files:** `src-tauri/src/commands.rs`, `src-tauri/src/app.rs` (`restart_server` only)
+- **Rationale:** In `update_settings` a port change calls `ctx.restart_server` (`src-tauri/src/commands.rs:184-189`). `AppCtx::restart_server` (`app.rs:71-81`) first drops the old listener, then binds the new port. If the new port is taken (`PortInUse`) or reserved, the server is left stopped, the new port stays saved, and the command returns an error through `apply_port_restart` (`commands.rs:112-125`). The overlay that was working on the old port is now dead, and an OBS browser source mid-stream goes dark because of a typo. The other side effects already roll back on failure (`apply_toggle` for autostart and the floating window, `apply_hotkey` for hotkeys, `commands.rs:74-105`); the port is the only one that doesn't. Smaller, same file: `apply_nudge` (`commands.rs:19`) adds `delta` with plain `+`, so an IPC call with `deltaMs: i32::MAX` on a song that already has an offset overflows (a panic in debug builds, a wrap to the wrong sign in release).
+- **Proposed change:** Split a test-friendly `rebind(&self) -> ServerStatus` out of `restart_server` (the event emit stays in `restart_server`). In `update_settings`, if the status after a port change isn't `Running`, restore `port` to the old value in settings, rebind on the old port, emit the resulting status, and return an error such as `Port 8080 is already in use. Staying on 7878.` The panel already reloads settings after a failed save, so the field snaps back. Skip the floating-window refresh on this path (nothing changed for it). Also use `saturating_add` in `apply_nudge`.
+- **Acceptance criteria:**
+  - Cargo test with a real `TcpListener` holding port B: starting on free port A, changing to B returns an error, `settings.port == A`, the server status is `Running { port: A }`, and an HTTP request to A still gets `/nowplaying.txt`. Changing to a free port C still works and persists C.
+  - Cargo test: after a failed change, `get_server_status` shows `Running` on the old port, never `PortInUse`.
+  - Existing `apply_port_restart` tests pass; the floating window is only reconnected on success.
+  - Cargo test: `apply_nudge(&mut map, "k", i32::MAX)` and `i32::MIN` clamp to ±2000 with no panic.
+
+### F-6 · Done · Sprint 5 · Save the current synced lyrics as an editable local `.lrc`
+- **Type:** Feature · **Priority:** P2 · **Effort:** M · **Risk:** not risky (writes one new file in the lyrics folder and never overwrites)
+- **Files:** `src-tauri/src/lyrics/export.rs` (new), `src-tauri/src/lyrics/mod.rs` (module line and one method), `src-tauri/src/commands.rs`, `src-tauri/src/lib.rs` (register the command), `src/panel/api.ts`, `src/panel/NowPlayingCard.svelte` and its test
+- **Rationale:** The only fix for lyrics that are slightly wrong (a missing line, a typo) is to write a `.lrc` from scratch (README, "Your own lyrics"), because the app has no way to turn the lyrics it already downloaded into a file. "Hide lyrics" (F-2) and per-song timing (F-3) only cover the case where the whole result is wrong. A Save button gives users a correct starting file, and local files already win (`lyrics/mod.rs:48`).
+- **Proposed change:** A new `lyrics/export.rs` with pure helpers: `format_lrc(&[LyricLine]) -> String` (`[mm:ss.xx]text`, one per line) and `lrc_file_name(&Track) -> String` (`<clean artist> - <clean title>.lrc`, with the illegal characters `\ / : * ? " < > |` replaced by `_`, trailing dots and spaces trimmed, length capped). `LyricsService::export_local(&Track, &[LyricLine]) -> io::Result<PathBuf>` creates the folder and writes with `create_new`, so an existing file is an error and is never overwritten. A command `save_lyrics_as_local` uses the hub's current track and synced lyrics (an error for plain, instrumental, loading, or nothing playing). The Now Playing card shows a "Save as .lrc" button next to Reload, only for synced lyrics, with an inline success note or error (the I-6 pattern). The existing "Open lyrics folder" action in Settings stays as is. Add one README sentence under "Your own lyrics".
+- **Acceptance criteria:**
+  - Cargo tests: `format_lrc` output parses back through `parse_lrc` to identical lines (including 0 ms, a line over 10 minutes, and empty text). `lrc_file_name` strips illegal characters for `AC/DC` and `Who Are You?` and trims a trailing `.`.
+  - Cargo test (the round trip that matters): after `export_local`, `find_local` for the same track returns the same `Synced` lines, including for `AC/DC`.
+  - Cargo tests: a second export for the same track fails and leaves the first file byte-identical; exporting plain or instrumental lyrics is rejected.
+  - Vitest: the button is hidden unless lyrics are synced, calls the command once, shows the success note, and shows an inline error when the call rejects.
+
+
+## Sprint 6
+
+Audit of `feat/improvement-loop` @ `0eada32` (2026-11-30), after Sprints 1–5. Focus: the overlay (`src/overlay`, `src/lib`), panel components earlier sprints skipped (StyleEditor, OffsetControls, ModeToggle, SettingsView), title normalization, the Spotify poller, and one small read-only HTTP feature. Every item is covered by `cargo test` or Vitest and needs no real player or OBS. The seven items touch different files, so they can run in any order; independent, non-risky items come first. **RISKY** items need the extra review pass. B-8 stays open (it needs a real player).
+
+| ID | Title | Type | Pri | Effort | Risk | Files |
+|----|-------|------|-----|--------|------|-------|
+| B-14 | Focus "Lines shown" shows one extra line for even values | Bug | P1 | S | | `overlay/FocusView.svelte`, `overlay/focusLook.ts` (new) |
+| B-16 | Picking the "Other lines" colour resets its transparency | Bug | P2 | S | | `panel/StyleEditor.svelte` |
+| I-13 | Overlay survives bad style values and bad endpoint input | Improvement | P2 | S | | `overlay/styleVars.ts`, `overlay/endpoints.ts`, `lib/ws.ts` |
+| I-15 | Keyboard and screen-reader gaps in Timing, layout toggle and Settings | Improvement | P2 | S | | `panel/OffsetControls.svelte`, `panel/ModeToggle.svelte`, `panel/SettingsView.svelte` |
+| B-15 | Nested brackets leave a stray `)` in the cleaned title | Bug | P1 | S | RISKY | `normalize.rs` |
+| I-14 | A stale Spotify sample keeps the overlay "playing" after the connection drops | Improvement | P2 | M | RISKY | `playback/spotify.rs` |
+| F-7 | `/currentline.txt`: the current lyric line as plain text for OBS | Feature | P2 | M | RISKY | `server.rs`, `panel/ObsUrl.svelte`, `README.md` |
+
+### B-14 · Done · Sprint 6 · Focus "Lines shown" shows one extra line for even values
+- **Type:** Bug · **Priority:** P1 · **Effort:** S · **Risk:** not risky (presentation only; no timing change)
+- **Files:** `src/overlay/FocusView.svelte`, `src/overlay/focusLook.ts` (new pure helper) with a Vitest file, `src/overlay/FocusView.test.ts`
+- **Rationale:** `FocusView` derives `half = floor(lineCount / 2)` (`src/overlay/FocusView.svelte:31`) and hides a line only when `|i - anchor| > half` (`:56`). That shows `2 * half + 1` lines, always an odd number: the slider's 2 shows 3 lines, 4 shows 5, 6 shows 7, 8 shows 9. The label says "Lines shown" (`src/panel/StyleEditor.svelte:80`), and the Widget view does it right (`WidgetView.svelte:30` slices exactly `lineCount`). No overlay test mentions `lineCount`, so it was never checked.
+- **Proposed change:** Move the look rule into a pure `lineLook(i, anchor, lineCount) -> { scale, opacity }` in `focusLook.ts` and show exactly `lineCount` lines around the current one: `before = floor((n - 1) / 2)` lines above and `after = n - 1 - before` below (2 = current plus next, 4 = one above and two below; odd values are unchanged). Lines outside that window get `scale(0.6); opacity: 0`. Keep the existing scale and opacity steps by distance and the `index < 0` special case for the first line. `FocusView` calls the helper; no markup change.
+- **Acceptance criteria:**
+  - Vitest on `lineLook`: for n = 1..9, over a long list with the current line in the middle, exactly n lines have opacity above 0; for odd n the window is symmetric; for n = 2 the visible lines are the current and the next.
+  - Vitest on `FocusView`: with `lineCount: 4` and 20 lines exactly four `.om-line` elements have non-zero opacity; with `lineCount: 7` seven (unchanged).
+  - Existing `FocusView` tests pass; the preset line counts (7, 3, 5) look the same as before.
+
+### B-16 · Done · Sprint 6 · Picking the "Other lines" colour resets its transparency
+- **Type:** Bug · **Priority:** P2 · **Effort:** S · **Risk:** not risky (one colour string)
+- **Files:** `src/panel/StyleEditor.svelte` (module script and the picker), new `src/panel/StyleEditor.test.ts`
+- **Rationale:** The "Other lines" picker calls `withAlpha(e.currentTarget.value, 0.45)` (`src/panel/StyleEditor.svelte:87`) with a fixed alpha, but the built-in looks use others (Glass 0.55, Neon 0.4, `src/lib/presets.ts`). Touching the colour on Glass drops its dim lines from 0.55 to 0.45, and `set` (`:18`) flips the preset to "custom". `toHex` (`:126-132`) also falls back to white for anything but `#rgb`, `#rrggbb` or `rgb(a)`, so a hand-edited `#rrggbbaa` or `hsl(...)` shows a white swatch and the next edit silently replaces the value.
+- **Proposed change:** Add `alphaOf(c: string): number` (the alpha in `rgba(...)` or `#rrggbbaa`, else 1) and let `toHex` read `#rrggbbaa`. The picker keeps the current alpha, `withAlpha(hex, alphaOf(style.dimColor))`, and uses 0.45 only when the current value has no alpha. No change to the saved format.
+- **Acceptance criteria:**
+  - Vitest on the helpers: `alphaOf("rgba(244,244,245,0.55)")` is 0.55, `alphaOf("#fff")` is 1, `alphaOf("#ffffff80")` is about 0.5; `toHex("#11223344")` is `#112233`; the existing `toHex` and `withAlpha` cases still pass.
+  - Vitest on the component: with the Glass look, changing "Other lines" calls `onChange` with `rgba(r,g,b,0.55)`; with a colour that has no alpha it uses 0.45.
+
+### I-13 · Done · Sprint 6 · Overlay survives bad style values and bad endpoint input
+- **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (frontend only; falls back to values the overlay already uses)
+- **Files:** `src/overlay/styleVars.ts`, `src/overlay/endpoints.ts`, `src/lib/ws.ts`, and their Vitest files
+- **Rationale:** Three crash or garble paths, none tested:
+  1. `cssText` (`src/overlay/styleVars.ts:27-29`) joins values with `; ` into an inline `style` attribute. `textColor`, `highlightColor`, `dimColor` and `fontFamily` are free strings; `Style::clamp` (`src-tauri/src/settings.rs:110-113`) only limits size and line count. A hand-edited colour such as `red; position: fixed; inset: 0`, or a font name containing `;`, `}` or a backslash, restyles unrelated parts of the overlay, and an invalid colour renders black text on an OBS scene. `fontStack` (`styleVars.ts:7-11`) strips only `"`.
+  2. `overlayEndpoints` (`src/overlay/endpoints.ts:4`) takes `?port=` unchecked. In the floating window (app origin) `?port=abc` gives `ws://127.0.0.1:abc/ws`, and `new WebSocket(url)` in `connectSnapshots` (`src/lib/ws.ts:12`) throws a `SyntaxError` inside `open()`, so no retry is ever scheduled and the window stays blank.
+  3. The same `open()` has no `try/catch`, so any constructor throw (bad URL, blocked scheme) ends reconnection for good.
+- **Proposed change:** In `styleVars`, accept a colour only if it matches a conservative pattern (`#rgb[a]`, `#rrggbb[aa]`, `rgb()/rgba()/hsl()/hsla()` with numeric arguments, or a bare CSS name of letters) and otherwise fall back to the matching preset value for that mode; strip `;`, `{`, `}`, `\`, `<` and control characters from font family names. In `overlayEndpoints`, use the query port only if it is an integer from 1 to 65535, else 7878. In `connectSnapshots`, wrap `new WebSocket` in `try/catch` and treat a throw like a close (report disconnected, schedule the backoff retry).
+- **Acceptance criteria:**
+  - Vitest: `styleVars` with `textColor: "red; position:fixed"` returns the preset colour; `#FF8800` and `rgba(1,2,3,0.5)` come back unchanged; a font family `Evil";}body{x` yields a stack with no `;` or `}`; no returned value contains `;`. Existing `styleVars` tests pass.
+  - Vitest: `overlayEndpoints` with app origin and `?port=abc`, `?port=0`, `?port=70000` or `?port=8080abc` uses 7878; `?port=8080` uses 8080; served pages are unchanged.
+  - Vitest: with a `WebSocket` stub that throws on the first construction and works on the second, `connectSnapshots` reports disconnected, retries after the backoff delay (fake timers), then connects and delivers a snapshot; `dispose` stops further retries.
+
+### I-15 · Done · Sprint 6 · Keyboard and screen-reader gaps in Timing, layout toggle and Settings
+- **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (panel markup and handlers only)
+- **Files:** `src/panel/OffsetControls.svelte`, `src/panel/ModeToggle.svelte`, `src/panel/SettingsView.svelte`, and their Vitest files
+- **Rationale:**
+  - The only way to reset the "All songs" offset is a double-click on the slider (`src/panel/OffsetControls.svelte:42`); keyboard and touch users cannot, and nothing says it exists. The sliders expose only a bare number to screen readers, while the visible text is "+100 ms" (the `fmt` helper at `:11`). The per-song nudge is a coarse ±100 ms (`:50-51`), too large for fine alignment.
+  - `ModeToggle` declares `role="radiogroup"` and `role="radio"` (`src/panel/ModeToggle.svelte:12-14`) but both buttons keep the default tab stop and there is no arrow-key handling a radio group is expected to have.
+  - `SettingsView.run` starts a 2 s timeout for every message and never cancels the previous one (`src/panel/SettingsView.svelte:81-89`), so two quick actions ("Opened", then "Cache cleared") clear the second message early; the `toast` span (`:139`) has no live region, so screen readers never announce it. `portNote` (`:51`) keeps the old "Now on 9000…" text after the user edits the field again.
+- **Proposed change:** Add a "Reset" button beside the "All songs" value (disabled at 0; keep the double-click). Give both sliders `aria-valuetext` equal to the displayed text. Add ±20 ms buttons beside ±100, using the existing `nudge_track_offset` command (no backend change). In `ModeToggle`, use a roving tabindex (the selected option `tabindex=0`, the other `-1`) with Left/Right/Up/Down to move and select. In `SettingsView`, keep one timer, clear it before starting a new one and on destroy, give the toast `role="status"`, and clear `portNote` when the draft changes. Do not touch `StyleEditor.svelte` (B-16 owns it).
+- **Acceptance criteria:**
+  - Vitest: clicking "Reset" calls `onGlobal(0)`; the button is disabled at 0; the slider has `aria-valuetext="+150 ms"` for 150; the ±20 buttons invoke `nudge_track_offset` with `deltaMs` ±20 and are disabled with no track.
+  - Vitest: in `ModeToggle`, ArrowRight on Focus calls `onChange("widget")`; Focus has `tabindex="-1"` and Widget `0` once Widget is selected; ArrowLeft wraps; other keys do nothing.
+  - Vitest (fake timers): two actions 1 s apart keep the second message visible until 2 s after the second one; the toast has `role="status"`; editing the port field clears an earlier "Now on …" note.
+  - Existing OffsetControls, App and SettingsView tests pass.
+
+### B-15 · Done · Sprint 6 · Nested brackets leave a stray `)` in the cleaned title — **RISKY** (track keys)
+- **Type:** Bug · **Priority:** P1 · **Effort:** S · **Risk:** RISKY: `clean_title` feeds `track_key`, so a changed result changes the key behind saved offsets, hidden songs and the lyrics cache
+- **Files:** `src-tauri/src/normalize.rs`
+- **Rationale:** `BRACKETS` (`src-tauri/src/normalize.rs:7-8`, applied at `:54`) is `\s*[\(\[（［][^\)\]）］]*[\)\]）］]`, which cannot match across an inner closing bracket. For `Song (Live (Remastered))` it removes ` (Live (Remastered)` and leaves the last `)`, so `clean_title` returns `Song )`. The LRCLIB query, the title guard and the saved key (`artist|song )`) all use the broken text. Real titles that nest: `Song (feat. X (JP))`, `曲名（TV Size（Anime Ver.））`, `Song [Live (2019)]`. The tests (`:111-133`) cover one level only.
+- **Proposed change:** Replace the regex strip with a small scanner `strip_brackets(&str) -> String` that removes a bracketed group including nested groups, tracking depth with a counter, and leaves an unmatched opener or closer untouched (`Song (` and `Song )` are not mangled). Keep the current whitespace behaviour (the leading `\s*` goes with the group) and the "keep the original if nothing is left" rule. `clean_stored_track_key` (`:79`) calls the same helper so stored and live keys come from one function. No settings migration: a saved offset or hidden flag for a nested-bracket title was keyed with the stray `)` and will no longer match; it shows up in Saved songs where it can be forgotten. This is rare; say so in the PR.
+- **Acceptance criteria:**
+  - Cargo tests: `clean_title("Song (Live (Remastered))", "A")`, `"Song [Live (2019)]"` and `"曲名（TV Size（Anime Ver.））"` give `Song`, `Song`, `曲名`; `"Song (feat. X (JP)) - Remastered 2011"` gives `Song`; unmatched `"Song ("` and `"Song )"` come back unchanged apart from whitespace collapse; `"(Intro)"` still returns `(Intro)`.
+  - Cargo test: `track_key` for `Song (Live (Remastered))` equals `track_key` for `Song`.
+  - All existing `normalize`, `settings` migration and lyrics matching tests pass unchanged (single-level brackets give the same key as before).
+
+### I-14 · Done · Sprint 6 · A stale Spotify sample keeps the overlay "playing" after the connection drops — **RISKY** (timing / source state)
+- **Type:** Improvement · **Priority:** P2 · **Effort:** M · **Risk:** RISKY: changes what the poller publishes to the merge logic; a wrong rule could drop a good sample or flicker the overlay
+- **Files:** `src-tauri/src/playback/spotify.rs`
+- **Rationale:** The poller publishes only after a successful poll (`publish_poll`, `src-tauri/src/playback/spotify.rs:119-129`). `Failed`, `Unauthorized` and `RateLimited` only set a back-off (`:171-173`), so the last published snapshot stays in the merger. While its `is_playing` is true it keeps counting forward (`playback/merger.rs:39-41`, and the overlay clock extrapolates). With the PC idle (Spotify on a phone), a lost connection or a long 429 leaves the overlay scrolling lyrics for a song that may have stopped minutes ago, and `/nowplaying.txt` keeps naming it. A clean 204 already clears it (`parse_currently_playing`), so only the error paths linger. No test covers this.
+- **Proposed change:** Track the time of the last successful poll (an `Instant` that tests can supply). Add a pure `is_stale(age: Duration, playing: bool) -> bool` with a constant `STALE_AFTER` of 45 s (about 20 missed 2 s polls; a longer `Retry-After` does not extend it). When the last published snapshot is `Some` and playing and the age exceeds `STALE_AFTER`, publish `PlaybackEvent::Spotify(None)` once (the `last` baseline becomes `Some(None)`); publish the next real sample normally when polling recovers. A paused snapshot never expires (it does not advance). The rest of the loop, including the wake and `spotify_used` logic, is unchanged.
+- **Acceptance criteria:**
+  - Cargo tests: `is_stale` is false just under the limit, true just over, and false when paused.
+  - Cargo test (next to the existing `publish_poll` tests): after a playing sample and an outage longer than the limit, exactly one `Spotify(None)` is sent, not one per poll; a playing sample after recovery is then published and is not suppressed by the drift check.
+  - Cargo test: a successful poll resets the age, so a slow but working connection never expires.
+  - Existing Spotify and merger tests pass.
+
+### F-7 · Done · Sprint 6 · `/currentline.txt`: the current lyric line as plain text for OBS — **RISKY** (new HTTP route)
+- **Type:** Feature · **Priority:** P2 · **Effort:** M · **Risk:** RISKY: a new route behind the existing Host guard, plus server-side timing math
+- **Files:** `src-tauri/src/server.rs`, `src/panel/ObsUrl.svelte` (one row) and its test, `README.md` (one sentence next to `/nowplaying.txt`)
+- **Rationale:** F-4 added `/nowplaying.txt` for OBS Text sources, but the next thing streamers ask for is the line being sung, in their own font and effects (a text source that reads a URL, or a bot). Today that needs the WebSocket and a script. The data is already in the snapshot behind `/api/nowplaying` (`src-tauri/src/server.rs:137-150`): synced lyrics, both offsets, the clock sample and the F-2 hide flag.
+- **Proposed change:** A pure `current_line(&Snapshot, now_ms) -> String` in `server.rs`: empty unless a track is playing or paused with `Ready` synced lyrics and `lyrics_hidden` is false. Position is `position_ms` plus elapsed time (only while playing) plus `global_offset_ms` plus `track_offset_ms`, clamped to at least 0, the same rule as the overlay (`src/lib/timing.ts` `effectivePosition`, without the easing). The line is the last one with `time_ms <= position` (empty before the first line), with whitespace collapsed to one line. `GET /currentline.txt` returns it with `Cache-Control: no-store`, registered inside the existing `router` below `guard_host`. No JSON variant, no CORS headers, no WebSocket change.
+- **Acceptance criteria:**
+  - Cargo tests on `current_line`: before the first line gives `""`; exactly at a line's time gives that line; between lines gives the earlier one; paused does not advance with `now_ms`; plain, instrumental, loading, error, hidden and nothing playing all give `""`; a positive track offset shows a line earlier (the panel's "positive shows lines earlier"); a line with newlines or tabs is collapsed to one line; a large negative offset clamps to the start.
+  - Router test in the existing `server` test style: `/currentline.txt` returns 200 with the line for a Ready snapshot and an empty body when idle; a request with `Host: evil.example` gets 403.
+  - Vitest: the "Now playing" block in `ObsUrl` lists a third row `http://127.0.0.1:{port}/currentline.txt` with a working copy button; the existing rows and tests are unchanged.
+
 ---
 
 ### Notes for the engineer

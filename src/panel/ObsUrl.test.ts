@@ -39,3 +39,16 @@ test.each([["text", "/nowplaying.txt"], ["JSON", "/api/nowplaying"]])("copies no
   await fireEvent.click(getByRole("button", { name: `Copy now playing ${label} URL` }));
   expect(writeText).toHaveBeenCalledWith(`http://127.0.0.1:9000${path}`);
 });
+
+test("copies the current lyric line URL from the third Now playing row", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const { getByRole, getByText } = render(ObsUrl, { port: 9000 });
+  const row = getByText("127.0.0.1:9000/currentline.txt").closest("li")!;
+  expect(Array.from(row.parentElement!.children).indexOf(row)).toBe(2);
+  const button = getByRole("button", { name: "Copy now playing current line URL" });
+  await fireEvent.click(button);
+  expect(writeText).toHaveBeenCalledOnce();
+  expect(writeText).toHaveBeenCalledWith("http://127.0.0.1:9000/currentline.txt");
+  expect(button.textContent).toContain("check");
+});

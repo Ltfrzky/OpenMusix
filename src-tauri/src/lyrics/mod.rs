@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod export;
 pub mod local;
 pub mod lrclib;
 pub mod matching;
@@ -33,6 +34,15 @@ impl LyricsService {
 
     pub fn local_dir(&self) -> &std::path::Path {
         &self.local_dir
+    }
+
+    /// Save an editable override without replacing any existing file.
+    pub fn export_local(&self, track: &Track, lines: &[crate::model::LyricLine]) -> std::io::Result<PathBuf> {
+        use std::io::Write;
+        std::fs::create_dir_all(&self.local_dir)?;
+        let path = self.local_dir.join(export::lrc_file_name(track));
+        export::write_new(&path, |file| file.write_all(export::format_lrc(lines).as_bytes()))?;
+        Ok(path)
     }
 
     pub fn clear_cache(&self) -> std::io::Result<()> {
@@ -99,6 +109,41 @@ mod tests {
         LyricsService::new(root.join("lyrics"), root.join("cache"), lrclib::LrclibClient::new(Url::parse(base).unwrap()))
     }
 
+    #[test] fn export_round_trips_through_local_lookup_and_never_overwrites() {
+        let d = tempfile::tempdir().unwrap();
+        let s = svc(d.path(), "http://127.0.0.1:9");
+        let lines = vec![
+            crate::model::LyricLine { time_ms: 0, text: "start".into() },
+            crate::model::LyricLine { time_ms: 1234, text: "precise".into() },
+            crate::model::LyricLine { time_ms: 612_340, text: "".into() },
+        ];
+        for track in [song(), Track { artist: "AC/DC".into(), title: "Who Are You?".into(), ..song() }] {
+            let path = s.export_local(&track, &lines).unwrap();
+            assert_eq!(local::find_local(s.local_dir(), &track), Some(LyricsResult::Synced(lines.clone())));
+            let original = std::fs::read(&path).unwrap();
+            let error = s.export_local(&track, &[]).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+        }
+    }
+
+    #[test] fn exported_names_with_trailing_dots_and_long_parts_round_trip() {
+        let lines = vec![crate::model::LyricLine { time_ms: 1000, text: "mine".into() }];
+        for track in [
+            Track { title: "Song.".into(), ..song() },
+            Track { artist: "Artist. ".into(), title: "Song... ".into(), ..song() },
+            Track { title: "a".repeat(101), ..song() },
+            Track { title: "\u{591c}".repeat(34), ..song() },
+            Track { artist: "a".repeat(101), ..song() },
+            Track { artist: "\u{591c}".repeat(34), ..song() },
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let s = svc(d.path(), "http://127.0.0.1:9");
+            s.export_local(&track, &lines).unwrap();
+            assert_eq!(local::find_local(s.local_dir(), &track), Some(LyricsResult::Synced(lines.clone())), "{track:?}");
+        }
+    }
+
     #[tokio::test]
     async fn local_override_wins_over_cache() {
         let d = tempfile::tempdir().unwrap();
@@ -107,6 +152,21 @@ mod tests {
         std::fs::create_dir_all(d.path().join("lyrics")).unwrap();
         std::fs::write(d.path().join("lyrics/Artist - Song.lrc"), "[00:01.00]mine").unwrap();
         assert!(matches!(s.resolve(&song()).await, Ok(LyricsResult::Synced(_))));
+    }
+
+    #[tokio::test]
+    async fn empty_local_file_falls_through_to_lrclib() {
+        let m = MockServer::start().await;
+        Mock::given(method("GET")).and(path("/api/get"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id":1,"trackName":"Song","artistName":"Artist","duration":200.0,"instrumental":false,"plainLyrics":"downloaded","syncedLyrics":"[00:01.00]downloaded"})))
+            .expect(1).mount(&m).await;
+        let d = tempfile::tempdir().unwrap();
+        let s = svc(d.path(), &m.uri());
+        std::fs::create_dir_all(s.local_dir()).unwrap();
+        std::fs::write(s.local_dir().join("Artist - Song.lrc"), "").unwrap();
+        assert_eq!(s.resolve(&song()).await, Ok(LyricsResult::Synced(vec![
+            crate::model::LyricLine { time_ms: 1000, text: "downloaded".into() },
+        ])));
     }
 
     #[tokio::test]

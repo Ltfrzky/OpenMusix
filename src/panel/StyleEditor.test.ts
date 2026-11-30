@@ -1,0 +1,63 @@
+// @vitest-environment jsdom
+import { afterEach, expect, test, vi } from "vitest";
+import { cleanup, fireEvent, render } from "@testing-library/svelte";
+import { PRESETS } from "../lib/presets";
+import StyleEditor, { alphaOf, toHex, withAlpha } from "./StyleEditor.svelte";
+
+vi.mock("./api", () => ({ api: { systemFonts: async () => [] } }));
+afterEach(cleanup);
+
+test.each([
+  ["rgba(244,244,245,0.55)", 0.55],
+  ["rgba(1, 2, 3, .4)", 0.4],
+  ["rgba(1,2,3,0)", 0],
+  ["rgba(1,2,3,1)", 1],
+  ["#fff", 1],
+  ["#ffffff80", 128 / 255],
+  ["#112233FF", 1],
+])("alphaOf(%s) returns %s", (color, alpha) => {
+  expect(alphaOf(color)).toBeCloseTo(alpha);
+});
+
+test.each([
+  ["#11223344", "#112233"],
+  ["#ABCDEF", "#ABCDEF"],
+  ["#abc", "#aabbcc"],
+  ["rgb(17, 34, 51)", "#112233"],
+  ["rgba(244,244,245,0.55)", "#f4f4f5"],
+  ["unrecognized", "#ffffff"],
+])("toHex(%s) returns %s", (color, hex) => {
+  expect(toHex(color)).toBe(hex);
+});
+
+test.each([
+  ["#112233", 0.55, "rgba(17,34,51,0.55)"],
+  ["#000000", 0, "rgba(0,0,0,0)"],
+  ["#FFFFFF", 1, "rgba(255,255,255,1)"],
+])("withAlpha(%s, %s) keeps RGB and alpha", (hex, alpha, expected) => {
+  expect(withAlpha(hex, alpha)).toBe(expected);
+});
+
+test.each([
+  [PRESETS.glass.dimColor, "#f4f4f5", 0.55],
+  [PRESETS.neon.dimColor, "#e6fff8", 0.4],
+  ["#11223380", "#112233", 128 / 255],
+  ["rgba(1,2,3,0)", "#010203", 0],
+  ["rgba(1,2,3,1)", "#010203", 1],
+  ["#112233ff", "#112233", 1],
+  ["#112233", "#112233", 0.45],
+  ["#fff", "#ffffff", 0.45],
+  ["rgb(1,2,3)", "#010203", 0.45],
+])("Other lines preserves explicit alpha or defaults to 0.45 for %s", async (dimColor, hex, alpha) => {
+  const onChange = vi.fn();
+  const style = { ...PRESETS.glass, dimColor };
+  const { getByLabelText } = render(StyleEditor, {
+    mode: "widget", liveMode: "widget", style, onModeChange: () => {}, onChange,
+  });
+  const picker = getByLabelText("Other lines") as HTMLInputElement;
+  expect(picker.value).toBe(hex);
+  await fireEvent.input(picker, { target: { value: "#123456" } });
+  expect(onChange).toHaveBeenCalledExactlyOnceWith({
+    ...style, preset: "custom", dimColor: `rgba(18,52,86,${alpha})`,
+  });
+});

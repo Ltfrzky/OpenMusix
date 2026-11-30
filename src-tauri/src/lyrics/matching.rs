@@ -20,6 +20,23 @@ pub struct LrclibRecord {
     pub synced_lyrics: Option<String>,
 }
 
+impl LrclibRecord {
+    pub fn from_value(value: &serde_json::Value) -> Option<Self> {
+        let mut value = value.clone();
+        if let Some(object) = value.as_object_mut()
+            && object.get("duration").is_some_and(serde_json::Value::is_null) {
+                object.remove("duration");
+            }
+        match serde_json::from_value(value) {
+            Ok(record) => Some(record),
+            Err(error) => {
+                tracing::debug!(%error, "skipping malformed LRCLIB record");
+                None
+            }
+        }
+    }
+}
+
 const DURATION_TOLERANCE_MS: f64 = 3000.0;
 
 fn title_key(title: &str, artist: &str) -> String {
@@ -76,6 +93,31 @@ pub(crate) mod tests {
     pub fn rec(title: &str, artist: &str, dur: f64) -> LrclibRecord {
         LrclibRecord { id: 1, track_name: title.into(), artist_name: artist.into(), album_name: None, duration: dur,
             instrumental: false, plain_lyrics: Some("a".into()), synced_lyrics: Some("[00:01.00]a".into()) }
+    }
+
+    #[test]
+    fn from_value_preserves_normal_record() {
+        let value = serde_json::json!({"id": 1, "trackName": "S", "artistName": "A", "albumName": null,
+            "duration": 200.0, "instrumental": false, "plainLyrics": "a", "syncedLyrics": "[00:01.00]a"});
+        assert_eq!(LrclibRecord::from_value(&value), Some(rec("S", "A", 200.0)));
+        assert_eq!(LrclibRecord::from_value(&value), Some(serde_json::from_value(value).unwrap()));
+    }
+
+    #[test]
+    fn from_value_defaults_missing_or_null_duration() {
+        let mut value = serde_json::json!({"id": 1, "trackName": "S", "artistName": "A", "duration": null});
+        assert_eq!(LrclibRecord::from_value(&value).unwrap().duration, 0.0);
+        value.as_object_mut().unwrap().remove("duration");
+        assert_eq!(LrclibRecord::from_value(&value).unwrap().duration, 0.0);
+    }
+
+    #[test]
+    fn from_value_rejects_null_names() {
+        for name in ["trackName", "artistName"] {
+            let mut value = serde_json::json!({"id": 1, "trackName": "S", "artistName": "A"});
+            value[name] = serde_json::Value::Null;
+            assert_eq!(LrclibRecord::from_value(&value), None);
+        }
     }
 
     #[test] fn rejects_4s_off() { assert!(!passes_guard(&trk("Song", "A", Some(200_000)), &rec("Song", "A", 204.5), false)); }

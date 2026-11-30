@@ -16,7 +16,7 @@ use tauri_plugin_opener::OpenerExt as _;
 
 /// Add `delta` to a per-track offset, clamped to ±2000; zero removes the entry.
 pub fn apply_nudge(map: &mut HashMap<String, i32>, key: &str, delta: i32) -> i32 {
-    let v = (map.get(key).copied().unwrap_or(0) + delta).clamp(-OFFSET_LIMIT_MS, OFFSET_LIMIT_MS);
+    let v = map.get(key).copied().unwrap_or(0).saturating_add(delta).clamp(-OFFSET_LIMIT_MS, OFFSET_LIMIT_MS);
     if v == 0 {
         map.remove(key);
     } else {
@@ -110,17 +110,36 @@ fn collect_effect_errors(effects: impl IntoIterator<Item = Result<(), String>>) 
 }
 
 fn apply_port_restart(
+    result: Result<(), String>,
     status: ServerStatus,
     floating: bool,
-    reconnect: impl FnOnce() -> Result<(), String>,
+    reconnect: impl FnOnce(u16) -> Result<(), String>,
 ) -> Result<(), String> {
-    let result = match status {
+    let status_result = match &status {
         ServerStatus::Running { .. } => Ok(()),
         ServerStatus::PortInUse { port } => Err(format!("Port {port} is already in use.")),
-        ServerStatus::Failed { message, .. } => Err(message),
+        ServerStatus::Failed { message, .. } => Err(message.clone()),
     };
-    result?;
-    if floating { reconnect()?; }
+    let refresh = if floating && let ServerStatus::Running { port } = status { reconnect(port) } else { Ok(()) };
+    collect_effect_errors([result, status_result, refresh])
+}
+
+/// The server lock serializes saves and keeps failed intermediate statuses private.
+async fn rebind_port(
+    ctx: &AppCtx,
+    server: &mut (ServerStatus, Option<crate::server::Shutdown>),
+    old_port: u16,
+) -> Result<(), String> {
+    let status = ctx.rebind(server).await;
+    if let Err(e) = apply_port_restart(Ok(()), status, false, |_| Ok(())) {
+        let rollback = ctx.settings.update(|s| s.port = old_port).map(|_| ()).map_err(|e| format!("Could not restore port setting: {e}"));
+        let restored = ctx.rebind_on_port(server, old_port).await;
+        let recovery = match restored {
+            ServerStatus::Running { .. } => format!("{e} Staying on {old_port}."),
+            _ => format!("{e} Could not restore port {old_port}: {restored:?}"),
+        };
+        return collect_effect_errors([Err(recovery), rollback]);
+    }
     Ok(())
 }
 
@@ -142,6 +161,8 @@ pub fn get_settings(ctx: Ctx<'_>) -> Settings {
 
 #[tauri::command]
 pub async fn update_settings(app: AppHandle, ctx: Ctx<'_>, patch: serde_json::Value) -> Result<Settings, String> {
+    // Hold through rollback so an older save cannot overwrite a newer port.
+    let mut server = ctx.server.lock().await;
     let old = ctx.settings.get();
     let requested_hotkeys = ["hotkey", "nudgeEarlierHotkey", "nudgeLaterHotkey"].map(|key| patch.get(key).is_some());
     let mut bad = None;
@@ -182,9 +203,10 @@ pub async fn update_settings(app: AppHandle, ctx: Ctx<'_>, patch: serde_json::Va
         }));
     }
     if new.port != old.port {
-        let status = ctx.restart_server(&app).await;
-        effects.push(apply_port_restart(status, ctx.settings.get().floating_window, || {
-            shell::refresh_floating_window(&app, new.port).map_err(err)
+        let result = rebind_port(&ctx, &mut server, old.port).await;
+        let _ = app.emit("server-status", &server.0);
+        effects.push(apply_port_restart(result, server.0.clone(), ctx.settings.get().floating_window, |port| {
+            shell::refresh_floating_window(&app, port).map_err(err)
         }));
     }
     collect_effect_errors(effects)?;
@@ -302,6 +324,20 @@ pub async fn reload_lyrics(ctx: Ctx<'_>) -> Result<(), String> {
     ctx.playback_tx.send(crate::playback::PlaybackEvent::ReloadLyrics { track_key }).await.map_err(err)
 }
 
+/// Use one hub snapshot so the track and lyrics always belong together.
+fn save_snapshot_as_local(lyrics: &crate::lyrics::LyricsService, snapshot: &Snapshot) -> Result<String, String> {
+    let playing = snapshot.now_playing.as_ref().ok_or("Nothing is playing.")?;
+    let crate::lyrics::LyricsStatus::Ready(crate::model::LyricsResult::Synced(lines)) = &snapshot.lyrics else {
+        return Err("Only synced lyrics can be saved as .lrc.".into());
+    };
+    lyrics.export_local(&playing.track, lines).map(|path| path.to_string_lossy().into_owned()).map_err(err)
+}
+
+#[tauri::command]
+pub fn save_lyrics_as_local(ctx: Ctx<'_>) -> Result<String, String> {
+    save_snapshot_as_local(&ctx.lyrics, &ctx.hub.current())
+}
+
 #[tauri::command]
 pub fn clear_lyrics_cache(ctx: Ctx<'_>) -> Result<(), String> {
     ctx.lyrics.clear_cache().map_err(err)
@@ -353,6 +389,33 @@ pub fn show_main(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn save_local_uses_snapshot_and_rejects_unsynced_or_idle() {
+        use crate::lyrics::{LrclibClient, LyricsService, LyricsStatus};
+        use crate::model::{LyricLine, LyricsResult, NowPlaying, Source, Track};
+        let d = tempfile::tempdir().unwrap();
+        let service = LyricsService::new(d.path().join("lyrics"), d.path().join("cache"), LrclibClient::new(url::Url::parse("http://127.0.0.1:9").unwrap()));
+        let mut snapshot = Snapshot {
+            now_playing: Some(NowPlaying { track: Track { artist: "Artist".into(), title: "Song".into(), ..Default::default() }, position_ms: 0, sampled_at: 0, is_playing: true, source: Source::System }),
+            ..Default::default()
+        };
+        for status in [
+            LyricsStatus::Loading, LyricsStatus::Error,
+            LyricsStatus::Ready(LyricsResult::PlainOnly("words".into())),
+            LyricsStatus::Ready(LyricsResult::Instrumental),
+            LyricsStatus::Ready(LyricsResult::NotFound),
+        ] {
+            snapshot.lyrics = status;
+            assert!(save_snapshot_as_local(&service, &snapshot).is_err());
+            assert!(!service.local_dir().exists());
+        }
+        snapshot.lyrics = LyricsStatus::Ready(LyricsResult::Synced(vec![LyricLine { time_ms: 0, text: "hi".into() }]));
+        let playing = snapshot.now_playing.take();
+        assert_eq!(save_snapshot_as_local(&service, &snapshot).unwrap_err(), "Nothing is playing.");
+        snapshot.now_playing = playing;
+        let path = save_snapshot_as_local(&service, &snapshot).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "[00:00.00]hi\n");
+    }
+
     #[test] fn forget_track_removes_both_adjustments_and_leaves_other_songs() {
         let mut settings = Settings {
             track_offsets_ms: HashMap::from([("a|b".into(), 100), ("c|d".into(), -200)]),
@@ -368,20 +431,121 @@ mod tests {
         forget_track_in(&mut settings, "a|b");
         assert_eq!(settings, after);
     }
+    #[tokio::test]
+    async fn busy_port_restores_settings_and_serves_on_old_port() {
+        use crate::hub::Hub;
+        use crate::lyrics::{LrclibClient, LyricsService};
+        use crate::roman::{packs::PackManager, Romanizer};
+        use crate::settings::SettingsStore;
+        use tokio::sync::{mpsc, watch, Mutex, Notify};
+
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.json");
+        let roman = Arc::new(Romanizer::new());
+        let ctx = Arc::new(AppCtx {
+            settings: SettingsStore::load(path.clone()),
+            hub: Arc::new(Hub::new(Default::default())),
+            lyrics: Arc::new(LyricsService::new(d.path().join("lyrics"), d.path().join("cache"),
+                LrclibClient::new(url::Url::parse("http://127.0.0.1:9").unwrap()))),
+            server: Mutex::new((ServerStatus::Running { port: 7878 }, None)),
+            oauth: Arc::new(crate::server::NoSpotify),
+            spotify: Arc::new(crate::spotify_auth::SpotifyAuth::with_keyring_user("port-test")),
+            playback_tx: mpsc::channel(16).0,
+            spotify_used: watch::channel(false).0,
+            system_changed: Arc::new(Notify::new()),
+            packs: Arc::new(PackManager::new(d.path().join("packs"), vec![], roman.clone())),
+            roman,
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let old_port = listener.local_addr().unwrap().port();
+        let shutdown = crate::server::start_on(listener, ctx.hub.clone(), ctx.oauth.clone());
+        *ctx.server.lock().await = (ServerStatus::Running { port: old_port }, Some(shutdown));
+        ctx.settings.update(|s| s.port = old_port).unwrap();
+        let busy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let busy_port = busy.local_addr().unwrap().port();
+        let mut server = ctx.server.lock().await;
+        ctx.settings.update(|s| { s.port = busy_port; s.global_offset_ms = 300; }).unwrap();
+        let reader_ctx = ctx.clone();
+        let status_reader = tokio::spawn(async move { reader_ctx.server.lock().await.0.clone() });
+        let connect = spotify_connect_url(&ctx);
+        tokio::pin!(connect);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), &mut connect).await.is_err(), "connect must wait through a settings save");
+        ctx.settings.update(|s| s.spotify_client_id = Some("test-client".into())).unwrap();
+        let error = rebind_port(&ctx, &mut server, old_port).await.unwrap_err();
+        assert!(error.contains(&format!("Staying on {old_port}.")), "{error}");
+        assert_eq!(server.0, ServerStatus::Running { port: old_port });
+        drop(server);
+        let login = connect.await.unwrap();
+        let redirect = login.query_pairs().find(|(key, _)| key == "redirect_uri").unwrap().1.into_owned();
+        assert_eq!(redirect, crate::spotify_auth::redirect_uri(old_port));
+        let saved = SettingsStore::load(path.clone()).get();
+        assert_eq!(saved.port, old_port);
+        assert_eq!(saved.global_offset_ms, 300);
+        // A concurrent get_server_status read waits through recovery and sees only Running.
+        assert_eq!(status_reader.await.unwrap(), ServerStatus::Running { port: old_port });
+        let client = reqwest::Client::new();
+        let response = client.get(format!("http://127.0.0.1:{old_port}/nowplaying.txt")).send().await.unwrap();
+        assert!(response.status().is_success());
+        assert_eq!(response.text().await.unwrap(), "");
+
+        let free = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let new_port = free.local_addr().unwrap().port();
+        drop(free);
+        let mut server = ctx.server.lock().await;
+        ctx.settings.update(|s| s.port = new_port).unwrap();
+        rebind_port(&ctx, &mut server, old_port).await.unwrap();
+        assert_eq!(server.0, ServerStatus::Running { port: new_port });
+        assert_eq!(SettingsStore::load(path.clone()).get().port, new_port);
+        let response = client.get(format!("http://127.0.0.1:{new_port}/nowplaying.txt")).send().await.unwrap();
+        assert!(response.status().is_success());
+
+        // A failed rollback write must not prevent listener recovery.
+        ctx.settings.update(|s| s.port = busy_port).unwrap();
+        std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
+        let error = rebind_port(&ctx, &mut server, new_port).await.unwrap_err();
+        assert!(error.contains("already in use"), "{error}");
+        assert!(error.contains("Could not restore port setting"), "{error}");
+        assert_eq!(server.0, ServerStatus::Running { port: new_port });
+        let response = client.get(format!("http://127.0.0.1:{new_port}/nowplaying.txt")).send().await.unwrap();
+        assert!(response.status().is_success());
+        drop(server);
+        let login = spotify_connect_url(&ctx).await.unwrap();
+        let redirect = login.query_pairs().find(|(key, _)| key == "redirect_uri").unwrap().1.into_owned();
+        assert_eq!(redirect, crate::spotify_auth::redirect_uri(new_port));
+
+        *ctx.server.lock().await = (ServerStatus::PortInUse { port: busy_port }, None);
+        assert!(spotify_connect_url(&ctx).await.unwrap_err().contains("local server must be running"));
+    }
+
     #[test] fn port_restart_reconnects_only_enabled_windows_after_success() {
         let mut calls = 0;
-        apply_port_restart(ServerStatus::Running { port: 9000 }, true, || { calls += 1; Ok(()) }).unwrap();
+        apply_port_restart(Ok(()), ServerStatus::Running { port: 9000 }, true, |_| { calls += 1; Ok(()) }).unwrap();
         assert_eq!(calls, 1);
-        apply_port_restart(ServerStatus::Running { port: 9000 }, false, || panic!("disabled window")).unwrap();
+        apply_port_restart(Ok(()), ServerStatus::Running { port: 9000 }, false, |_| panic!("disabled window")).unwrap();
         for (status, expected) in [
             (ServerStatus::PortInUse { port: 9000 }, "Port 9000 is already in use."),
             (ServerStatus::Failed { port: 9000, message: "Denied".into() }, "Denied"),
         ] {
-            assert_eq!(apply_port_restart(status, true, || { calls += 1; Ok(()) }), Err(expected.into()));
+            assert_eq!(apply_port_restart(Ok(()), status, true, |_| { calls += 1; Ok(()) }), Err(expected.into()));
             assert_eq!(calls, 1, "failed restart must not navigate");
         }
-        assert_eq!(apply_port_restart(ServerStatus::Running { port: 9000 }, true,
-            || Err("Navigation failed".into())), Err("Navigation failed".into()));
+        assert_eq!(apply_port_restart(Ok(()), ServerStatus::Running { port: 9000 }, true,
+            |_| Err("Navigation failed".into())), Err("Navigation failed".into()));
+    }
+
+    #[test] fn failed_port_change_refreshes_enabled_window_on_restored_port() {
+        let mut navigated = None;
+        let result = apply_port_restart(Err("Port 9000 is already in use.".into()),
+            ServerStatus::Running { port: 7878 }, true, |port| { navigated = Some(port); Ok(()) });
+        assert_eq!(navigated, Some(7878));
+        assert!(result.unwrap_err().contains("Port 9000"));
+        let result = apply_port_restart(Err("Port busy".into()),
+            ServerStatus::Running { port: 7878 }, true, |_| Err("Navigation failed".into()));
+        let error = result.unwrap_err();
+        assert!(error.contains("Port busy"));
+        assert!(error.contains("Navigation failed"));
+        assert!(apply_port_restart(Err("Port busy".into()),
+            ServerStatus::Running { port: 7878 }, false, |_| panic!("disabled window")).is_err());
     }
 
     #[test] fn effects_all_run_and_report_each_failure() {
@@ -475,6 +639,13 @@ mod tests {
         assert_eq!(saved.nudge_later_hotkey, "Ctrl+Alt+F8");
         assert_eq!(saved.global_offset_ms, 250);
     }
+    #[test] fn nudge_extreme_deltas_do_not_overflow() {
+        let mut map = HashMap::from([("k".into(), 100)]);
+        assert_eq!(apply_nudge(&mut map, "k", i32::MAX), 2000);
+        map.insert("k".into(), -100);
+        assert_eq!(apply_nudge(&mut map, "k", i32::MIN), -2000);
+    }
+
     #[test] fn nudge_accumulates_and_clamps() {
         let mut m = HashMap::new();
         assert_eq!(apply_nudge(&mut m, "k", 100), 100);
@@ -548,16 +719,21 @@ pub fn spotify_status(ctx: Ctx<'_>) -> SpotifyStatus {
 }
 
 #[tauri::command]
-pub fn spotify_connect(app: AppHandle, ctx: Ctx<'_>) -> Result<(), String> {
+pub async fn spotify_connect(app: AppHandle, ctx: Ctx<'_>) -> Result<(), String> {
+    let url = spotify_connect_url(&ctx).await?;
+    app.opener().open_url(url.as_str(), None::<&str>).map_err(err)
+}
+
+async fn spotify_connect_url(ctx: &AppCtx) -> Result<url::Url, String> {
+    let server = ctx.server.lock().await;
     let s = ctx.settings.get();
     let Some(cid) = s.spotify_client_id.filter(|c| !c.trim().is_empty()) else {
         return Err("Paste your Spotify Client ID first.".into());
     };
-    if !matches!(ctx.server.try_lock().map(|g| g.0.clone()), Ok(ServerStatus::Running { .. })) {
+    let ServerStatus::Running { port } = server.0 else {
         return Err("The local server must be running to receive Spotify's redirect.".into());
-    }
-    let url = ctx.spotify.begin(cid.trim(), s.port);
-    app.opener().open_url(url.as_str(), None::<&str>).map_err(err)
+    };
+    Ok(ctx.spotify.begin(cid.trim(), port))
 }
 
 #[tauri::command]

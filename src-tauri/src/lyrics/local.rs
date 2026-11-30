@@ -6,6 +6,7 @@ use std::path::Path;
 
 /// Compare Windows-safe filenames, accepting omitted characters or underscore replacements.
 fn filename_keys(s: &str) -> [String; 2] {
+    let s = s.trim_end_matches(['.', ' ']);
     let illegal = |c: char| r#"\/:*?"<>|_"#.contains(c);
     let removed: String = s.chars().filter(|&c| !illegal(c)).collect();
     let spaced: String = s.chars().map(|c| if illegal(c) { ' ' } else { c }).collect();
@@ -30,8 +31,27 @@ fn decode_lrc(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes)).into_owned()
 }
 
+/// Check for content beyond standard LRC metadata, without changing plain-text overrides.
+fn has_plain_text(text: &str) -> bool {
+    text.trim_start_matches('\u{feff}').lines().any(|line| {
+        let mut rest = line.trim();
+        while let Some((tag, tail)) = rest.strip_prefix('[').and_then(|s| s.split_once(']')) {
+            let Some((name, _)) = tag.split_once(':') else { break };
+            if !["ar", "ti", "al", "au", "by", "offset", "re", "ve", "length"]
+                .iter().any(|known| name.eq_ignore_ascii_case(known)) {
+                break;
+            }
+            rest = tail.trim_start();
+        }
+        !rest.is_empty()
+    })
+}
+
 /// Look for an override file whose stem `Artist - Title` matches the track.
 pub fn find_local(dir: &Path, t: &Track) -> Option<LyricsResult> {
+    // Reuse export's sanitization and byte limit rather than matching arbitrary prefixes.
+    let exported_name = super::export::lrc_file_name(t);
+    let exported_stem = match_key(exported_name.strip_suffix(".lrc").unwrap());
     let want_artist = filename_keys(&clean_artist(&t.artist));
     let want_title = filename_keys(&clean_title(&t.title, &t.artist));
     let mut paths: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path()).collect();
@@ -42,12 +62,16 @@ pub fn find_local(dir: &Path, t: &Track) -> Option<LyricsResult> {
         }
         let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
         let Some((a, ti)) = stem.split_once(" - ") else { continue };
-        if !filename_matches(&filename_keys(&clean_artist(a)), &want_artist) || !filename_matches(&filename_keys(&clean_title(ti, a)), &want_title) {
+        if match_key(stem) != exported_stem
+            && (!filename_matches(&filename_keys(&clean_artist(a)), &want_artist) || !filename_matches(&filename_keys(&clean_title(ti, a)), &want_title)) {
             continue;
         }
-        let bytes = std::fs::read(&p).ok()?;
+        let Ok(bytes) = std::fs::read(&p) else { continue };
         let text = decode_lrc(&bytes);
         let lines = parse_lrc(&text);
+        if lines.is_empty() && !has_plain_text(&text) {
+            continue;
+        }
         return Some(if lines.is_empty() {
             LyricsResult::PlainOnly(text.trim_start_matches('\u{feff}').trim().to_string())
         } else {
@@ -84,6 +108,23 @@ mod tests {
             assert!(matches!(find_local(d.path(), &t(title, artist)), Some(LyricsResult::Synced(_))), "{file}");
         }
     }
+    #[test] fn trailing_dots_and_spaces_are_insignificant_on_both_sides() {
+        for (filename, wanted) in [("Artist - Song.lrc", "Song. "), ("Artist - Song. .lrc", "Song")] {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(d.path().join(filename), "words").unwrap();
+            assert_eq!(find_local(d.path(), &t(wanted, "Artist")), Some(LyricsResult::PlainOnly("words".into())));
+        }
+    }
+    #[test] fn long_names_only_accept_the_exported_truncation() {
+        let d = tempfile::tempdir().unwrap();
+        let track = t(&"a".repeat(101), "Artist");
+        for length in [99, 102] {
+            let path = d.path().join(format!("Artist - {}.lrc", "a".repeat(length)));
+            std::fs::write(&path, "wrong").unwrap();
+            assert!(find_local(d.path(), &track).is_none());
+            std::fs::remove_file(path).unwrap();
+        }
+    }
     #[test] fn filenames_preserve_real_word_boundaries() {
         for (file, title, artist) in [
             ("Artist - Some Body.lrc", "Somebody", "Artist"),
@@ -98,6 +139,36 @@ mod tests {
         std::fs::write(d.path().join("Artist - Some Day.lrc"), "wrong").unwrap();
         std::fs::write(d.path().join("Artist - Someday.lrc"), "right").unwrap();
         assert_eq!(find_local(d.path(), &t("Someday", "Artist")), Some(LyricsResult::PlainOnly("right".into())));
+    }
+    #[test] fn empty_local_files_are_ignored() {
+        let d = tempfile::tempdir().unwrap();
+        for text in ["", " \t\r\n ", "[ar:X]", "[ti:]\n[ar:]", "\u{feff}[AR:X]\r\n[ti:Song]\r\n"] {
+            std::fs::write(d.path().join("A - B.lrc"), text).unwrap();
+            assert_eq!(find_local(d.path(), &t("B", "A")), None, "{text:?}");
+        }
+    }
+    #[test] fn empty_match_is_skipped_for_next_synced_file() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("ACDC - S.lrc"), "").unwrap();
+        std::fs::write(d.path().join("AC_DC - S.lrc"), "[00:01.00]second").unwrap();
+        assert_eq!(find_local(d.path(), &t("S", "AC/DC")), Some(LyricsResult::Synced(vec![
+            crate::model::LyricLine { time_ms: 1000, text: "second".into() },
+        ])));
+    }
+    #[test] fn unreadable_match_is_skipped_for_next_synced_file() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("AC DC - S.lrc")).unwrap();
+        std::fs::write(d.path().join("ACDC - S.lrc"), "[00:01.00]second").unwrap();
+        assert_eq!(find_local(d.path(), &t("S", "AC/DC")), Some(LyricsResult::Synced(vec![
+            crate::model::LyricLine { time_ms: 1000, text: "second".into() },
+        ])));
+    }
+    #[test] fn metadata_with_plain_text_keeps_original_text() {
+        let d = tempfile::tempdir().unwrap();
+        for text in ["[ar:X]\nwords only", "[ar:X]words only", "[Chorus]"] {
+            std::fs::write(d.path().join("A - B.lrc"), text).unwrap();
+            assert_eq!(find_local(d.path(), &t("B", "A")), Some(LyricsResult::PlainOnly(text.into())));
+        }
     }
     #[test] fn untimed_file_is_plain() {
         let d = tempfile::tempdir().unwrap();
