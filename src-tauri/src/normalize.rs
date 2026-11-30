@@ -53,13 +53,13 @@ pub(crate) fn repair_nested_bracket_key(key: &str) -> String {
             '(' | '[' | '（' | '［' => { depth += 1; suffix = None; }
             ')' | ']' | '）' | '］' if depth == 0 => { suffix.get_or_insert(i); }
             ')' | ']' | '）' | '］' => { depth -= 1; suffix = None; }
-            _ if c.is_whitespace() => {}
             _ => { suffix = None; }
         }
     }
     let Some(start) = suffix else { return key.to_string() };
-    let title = title[..start].trim_end();
-    if title.is_empty() { return key.to_string(); }
+    let title = &title[..start];
+    // The old regex consumed leading whitespace, leaving closers against the title.
+    if !title.chars().next_back().is_some_and(char::is_alphanumeric) { return key.to_string(); }
     format!("{artist}|{title}")
 }
 
@@ -137,6 +137,27 @@ pub fn track_key(t: &Track) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn nested_bracket_key_repair_only_removes_old_regex_leftovers() {
+        for (key, want) in [
+            ("a|love song :)", "a|love song :)"),
+            ("a|song )", "a|song )"),
+            ("a|song ;)", "a|song ;)"),
+            ("a|song-)", "a|song-)"),
+            ("a|song)", "a|song"),
+            ("a|song))", "a|song"),
+            ("a|song2]", "a|song2"),
+            ("a|曲名））", "a|曲名"),
+            ("a|))", "a|))"),
+            ("a|song (live)", "a|song (live)"),
+            ("a|song (live) )", "a|song (live) )"),
+            ("a|song) )", "a|song) )"),
+            ("a|song)tail", "a|song)tail"),
+            ("no-separator)", "no-separator)"),
+        ] {
+            assert_eq!(repair_nested_bracket_key(key), want, "{key}");
+        }
+    }
 
     #[test] fn nested_brackets_and_unmatched_punctuation() {
         for (title, want) in [

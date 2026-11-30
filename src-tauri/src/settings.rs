@@ -235,7 +235,7 @@ impl Settings {
             *key = repaired;
         }
         // Leave valid existing files byte-for-byte intact when there is nothing to repair.
-        if changed { self.nested_bracket_keys_version = 1; }
+        self.nested_bracket_keys_version = 1;
         changed
     }
 
@@ -366,11 +366,11 @@ mod tests {
             "trackKeysMigrated": true,
             "trackOffsetsMs": {
                 "artist|song )": 100, "artist|song)": 200, "artist|song": 250,
-                "other|曲名 ）］": -100, "a|song (live)": 75,
+                "other|曲名））": -100, "a|song (live)": 75,
                 "a|song (live) )": 150, "a|(intro)": 50,
                 "a|song (": 60, "invalid )": 70
             },
-            "hiddenTracks": ["artist|song )", "artist|song", "other|曲名 ）］", "a|(intro)"]
+            "hiddenTracks": ["artist|song )", "artist|song", "other|曲名））", "a|(intro)"]
         });
         std::fs::write(&p, serde_json::to_vec(&json).unwrap()).unwrap();
         let saved = SettingsStore::load(p.clone()).get();
@@ -378,8 +378,9 @@ mod tests {
             ("artist|song".into(), 250), ("other|曲名".into(), -100),
             ("a|song (live)".into(), 75), ("a|(intro)".into(), 50),
             ("a|song (".into(), 60), ("invalid )".into(), 70),
+            ("artist|song )".into(), 100), ("a|song (live) )".into(), 150),
         ]));
-        assert_eq!(saved.hidden_tracks, ["artist|song", "a|(intro)", "other|曲名"]);
+        assert_eq!(saved.hidden_tracks, ["artist|song", "artist|song )", "a|(intro)", "other|曲名"]);
         let mut bytes = std::fs::read(&p).unwrap();
         let persisted: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(persisted["nestedBracketKeysVersion"], 1);
@@ -391,6 +392,22 @@ mod tests {
         let store = SettingsStore::load(p.clone());
         let updated = store.update(|s| { s.track_offsets_ms.insert("literal|song )".into(), 200); }).unwrap();
         assert_eq!(SettingsStore::load(p).get(), updated);
+    }
+    #[test] fn clean_upgrade_does_not_migrate_new_literal_closers_after_save() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        let bytes = br#"{ "trackKeysMigrated": true }"#;
+        std::fs::write(&p, bytes).unwrap();
+        let store = SettingsStore::load(p.clone());
+        assert_eq!(std::fs::read(&p).unwrap(), bytes);
+        let saved = store.update(|s| {
+            for key in ["a|love song :)", "a|song )", "a|literal)"] {
+                s.track_offsets_ms.insert(key.into(), 100);
+                s.hidden_tracks.push(key.into());
+            }
+        }).unwrap();
+        let bytes = std::fs::read(&p).unwrap();
+        assert_eq!(SettingsStore::load(p.clone()).get(), saved);
+        assert_eq!(std::fs::read(p).unwrap(), bytes);
     }
     #[test] fn fresh_settings_need_no_nested_bracket_key_migration() {
         let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
@@ -528,10 +545,11 @@ mod tests {
         assert_eq!(SettingsStore::load(p).get(), expected);
         assert!(!d.path().join("settings.json.bak").exists());
     }
-    #[test] fn valid_current_file_is_not_rewritten_or_changed() {
+    #[test] fn valid_current_file_is_not_rewritten_but_migration_is_marked_in_memory() {
         let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
         let bytes = br#"{ "trackKeysMigrated": true, "port": 9000, "trackOffsetsMs": {"artist|song":123}, "hiddenTracks":["artist|song"], "romanize":{"enabled":true} }"#;
-        let expected: Settings = serde_json::from_slice(bytes).unwrap();
+        let mut expected: Settings = serde_json::from_slice(bytes).unwrap();
+        expected.nested_bracket_keys_version = 1;
         std::fs::write(&p, bytes).unwrap();
         assert_eq!(SettingsStore::load(p.clone()).get(), expected);
         assert_eq!(std::fs::read(&p).unwrap(), bytes);
