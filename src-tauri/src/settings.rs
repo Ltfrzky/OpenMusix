@@ -398,6 +398,11 @@ impl SettingsStore {
         self.current.read().expect("settings lock").clone()
     }
 
+    /// Keep projections serialized with mutations, including API token rotation.
+    pub fn with_current<T>(&self, f: impl FnOnce(&Settings) -> T) -> T {
+        f(&self.current.read().expect("settings lock"))
+    }
+
     pub fn update(&self, f: impl FnOnce(&mut Settings)) -> std::io::Result<Settings> {
         let mut guard = self.current.write().expect("settings lock");
         let mut next = guard.clone();
@@ -417,6 +422,31 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn projection_serializes_rotation_and_token_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(SettingsStore::load(dir.path().join("settings.json")));
+        let hub = std::sync::Arc::new(crate::hub::Hub::new(Default::default()));
+        let old = store.get().api_token;
+        let writer = store.with_current(|settings| {
+            assert!(store.current.try_write().is_err());
+            let next = store.clone();
+            let target = hub.clone();
+            let writer = std::thread::spawn(move || {
+                next.update(|s| { s.api_token = "b".repeat(64); s.global_offset_ms = 123; }).unwrap();
+                next.with_current(|s| {
+                    target.set_api_token(s.api_token.clone());
+                    target.modify(|snap| crate::commands::project_settings(s, snap));
+                });
+            });
+            hub.set_api_token(settings.api_token.clone());
+            hub.modify(|snap| crate::commands::project_settings(settings, snap));
+            writer
+        });
+        writer.join().unwrap();
+        assert!(hub.authenticate_api_token(&old).is_none());
+        assert!(hub.authenticate_api_token(&store.get().api_token).is_some());
+        assert_eq!(hub.current().global_offset_ms, 123);
+    }
     #[test] fn nested_bracket_keys_migrate_once_even_after_the_old_migration() {
         let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
         let json = serde_json::json!({

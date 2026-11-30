@@ -3,6 +3,7 @@ use crate::lrc::parse_lrc;
 use crate::model::{LyricsResult, Track};
 use crate::normalize::{clean_artist, clean_title, match_key};
 use std::path::Path;
+use std::io::Read;
 
 /// Compare Windows-safe filenames, accepting omitted characters or underscore replacements.
 fn filename_keys(s: &str) -> [String; 2] {
@@ -66,8 +67,12 @@ pub fn find_local(dir: &Path, t: &Track) -> Option<LyricsResult> {
             && (!filename_matches(&filename_keys(&clean_artist(a)), &want_artist) || !filename_matches(&filename_keys(&clean_title(ti, a)), &want_title)) {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&p) else { continue };
+        let Ok(file) = std::fs::File::open(&p) else { continue };
+        let mut bytes = Vec::new();
+        if file.take(crate::lrc::MAX_INPUT_BYTES as u64 + 1).read_to_end(&mut bytes).is_err()
+            || bytes.len() > crate::lrc::MAX_INPUT_BYTES { continue; }
         let text = decode_lrc(&bytes);
+        if text.len() > crate::lrc::MAX_INPUT_BYTES { continue; }
         let lines = parse_lrc(&text);
         if lines.is_empty() && !has_plain_text(&text) {
             continue;
@@ -84,6 +89,15 @@ pub fn find_local(dir: &Path, t: &Track) -> Option<LyricsResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn oversized_override_is_ignored() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("A - B.lrc");
+        std::fs::write(&path, "x".repeat(crate::lrc::MAX_INPUT_BYTES + 1)).unwrap();
+        assert!(find_local(d.path(), &t("B", "A")).is_none());
+        // Invalid UTF-8 can expand during decoding, so check the decoded bound as well.
+        std::fs::write(&path, vec![0xff; crate::lrc::MAX_INPUT_BYTES / 2]).unwrap();
+        assert!(find_local(d.path(), &t("B", "A")).is_none());
+    }
     fn t(title: &str, artist: &str) -> Track { Track { title: title.into(), artist: artist.into(), ..Default::default() } }
     #[test] fn local_override_matches_loosely() {
         let d = tempfile::tempdir().unwrap();

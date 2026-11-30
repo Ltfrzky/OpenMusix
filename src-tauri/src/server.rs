@@ -10,7 +10,7 @@ use axum::{
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tokio::sync::{oneshot, Semaphore};
+use tokio::sync::{watch, Semaphore};
 
 #[derive(RustEmbed)]
 #[folder = "../dist"]
@@ -47,8 +47,18 @@ impl OAuthCallback for NoSpotify {
     }
 }
 
-/// Dropping or sending stops the server.
-pub struct Shutdown(#[allow(dead_code)] oneshot::Sender<()>);
+/// Dropping stops the listener and all upgraded WebSockets.
+pub struct Shutdown(watch::Sender<bool>);
+
+impl Drop for Shutdown {
+    fn drop(&mut self) { self.0.send_replace(true); }
+}
+
+pub(crate) async fn cancelled(rx: &mut watch::Receiver<bool>) {
+    if rx.wait_for(|stopped| *stopped).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
 
 #[derive(Clone)]
 struct AppState {
@@ -56,6 +66,7 @@ struct AppState {
     oauth: Arc<dyn OAuthCallback>,
     port: u16,
     api_slots: Arc<Semaphore>,
+    shutdown: watch::Receiver<bool>,
 }
 
 /// Public name that always resolves to 127.0.0.1. TikTok LIVE Studio refuses `localhost` and raw IPs
@@ -219,7 +230,7 @@ async fn ws(State(st): State<AppState>, headers: axum::http::HeaderMap, up: WebS
     if !origin_allowed(origin, st.port) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    up.on_upgrade(move |socket| pump(socket, st.hub))
+    up.on_upgrade(move |socket| pump(socket, st.hub, st.shutdown))
 }
 
 #[derive(Deserialize)]
@@ -241,11 +252,21 @@ async fn api_ws(State(st): State<AppState>, headers: axum::http::HeaderMap, Quer
         .max_write_buffer_size(crate::api_ws::MAX_EVENT_BYTES + 1024)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            crate::api_ws::pump(socket, st.hub, format!("http://127.0.0.1:{}", st.port), auth).await;
+            crate::api_ws::pump(socket, st.hub, format!("http://127.0.0.1:{}", st.port), auth, st.shutdown).await;
         })
 }
 
-async fn pump(mut socket: WebSocket, hub: Arc<Hub>) {
+async fn pump(mut socket: WebSocket, hub: Arc<Hub>, mut shutdown: watch::Receiver<bool>) {
+    tokio::select! {
+        biased;
+        _ = cancelled(&mut shutdown) => {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), socket.send(Message::Close(None))).await;
+        }
+        _ = pump_events(&mut socket, hub) => {}
+    }
+}
+
+async fn pump_events(socket: &mut WebSocket, hub: Arc<Hub>) {
     let mut rx = hub.subscribe();
     let first = frame(&rx.borrow_and_update());
     if socket.send(first).await.is_err() {
@@ -269,7 +290,11 @@ async fn pump(mut socket: WebSocket, hub: Arc<Hub>) {
 }
 
 pub fn router(hub: Arc<Hub>, oauth: Arc<dyn OAuthCallback>, port: u16) -> Router {
-    let state = AppState { hub, oauth, port, api_slots: Arc::new(Semaphore::new(32)) };
+    router_with_shutdown(hub, oauth, port, watch::Sender::new(false).subscribe())
+}
+
+fn router_with_shutdown(hub: Arc<Hub>, oauth: Arc<dyn OAuthCallback>, port: u16, shutdown: watch::Receiver<bool>) -> Router {
+    let state = AppState { hub, oauth, port, api_slots: Arc::new(Semaphore::new(32)), shutdown };
     Router::new()
         .route("/", get(|| async { Redirect::temporary("/overlay") }))
         .route("/overlay", get(overlay))
@@ -287,13 +312,13 @@ pub fn router(hub: Arc<Hub>, oauth: Arc<dyn OAuthCallback>, port: u16) -> Router
 
 /// Serve on an already-bound listener (used by tests and by `start_server`).
 pub fn start_on(listener: tokio::net::TcpListener, hub: Arc<Hub>, oauth: Arc<dyn OAuthCallback>) -> Shutdown {
-    let (tx, rx) = oneshot::channel::<()>();
+    let (tx, mut rx) = watch::channel(false);
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
-    let app = router(hub, oauth, port);
+    let app = router_with_shutdown(hub, oauth, port, rx.clone());
     tokio::spawn(async move {
         let r = axum::serve(listener, app)
             .with_graceful_shutdown(async move {
-                let _ = rx.await;
+                cancelled(&mut rx).await;
             })
             .await;
         if let Err(e) = r {
@@ -325,6 +350,28 @@ pub async fn start_server(port: u16, hub: Arc<Hub>, oauth: Arc<dyn OAuthCallback
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn shutdown_closes_upgraded_sockets() {
+        let (_hub, port, sd) = boot().await;
+        let mut sockets = Vec::new();
+        for route in ["/ws", "/api/v1/ws"] {
+            let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}{route}")).await.unwrap();
+            socket.next().await.unwrap().unwrap();
+            sockets.push(socket);
+        }
+        drop(sd);
+        for mut socket in sockets {
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                loop {
+                    match socket.next().await {
+                        Some(Ok(TMsg::Close(_))) | None => break,
+                        Some(Err(e)) => panic!("socket should close cleanly: {e}"),
+                        _ => {}
+                    }
+                }
+            }).await.expect("shutdown closes upgraded socket");
+        }
+    }
     use crate::hub::{Hub, Snapshot};
     use crate::settings::Mode;
     use futures_util::StreamExt;

@@ -3,6 +3,10 @@ use crate::model::{LyricLine, LyricWord};
 use regex::Regex;
 use std::sync::LazyLock;
 
+pub const MAX_INPUT_BYTES: usize = 1024 * 1024;
+const MAX_STAMPS_PER_LINE: usize = 64;
+const MAX_EXPANDED_BYTES: usize = 8 * 1024 * 1024;
+
 static WORD_STAMPS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"<\d+:[0-5]\d(?:[.:]\d+)?>").unwrap());
 
@@ -36,15 +40,18 @@ fn shift_time(time_ms: u64, delta: i128) -> u64 {
 
 /// Parse LRC text into time-sorted lines. Returns empty when no timed line exists.
 pub fn parse_lrc(src: &str) -> Vec<LyricLine> {
+    if src.len() > MAX_INPUT_BYTES { return Vec::new(); }
     let mut offset_ms: i64 = 0;
     let mut raw: Vec<LyricLine> = Vec::new();
-    for line in src.trim_start_matches('\u{feff}').lines() {
+    let mut expanded_bytes = 0;
+    'lines: for line in src.trim_start_matches('\u{feff}').lines() {
         let mut rest = line.trim_end_matches('\r').trim_start();
         let mut stamps = Vec::new();
         while let Some(stripped) = rest.strip_prefix('[') {
             let Some(end) = stripped.find(']') else { break };
             let tag = &stripped[..end];
             if let Some(t) = parse_stamp(tag) {
+                if stamps.len() == MAX_STAMPS_PER_LINE { break 'lines; }
                 stamps.push(t);
             } else if let Some((name, v)) = tag.split_once(':')
                 && name.eq_ignore_ascii_case("offset") {
@@ -53,6 +60,7 @@ pub fn parse_lrc(src: &str) -> Vec<LyricLine> {
             rest = &stripped[end + 1..];
         }
         let rest = rest.trim();
+        if stamps.is_empty() { continue; }
         let marks: Vec<_> = WORD_STAMPS.find_iter(rest)
             .filter_map(|m| parse_stamp(&rest[m.start() + 1..m.end() - 1]).map(|t| (m, t)))
             .collect();
@@ -79,7 +87,12 @@ pub fn parse_lrc(src: &str) -> Vec<LyricLine> {
         };
         // Word stamps are absolute; repeated line stamps repeat their relative timing.
         let first = stamps.first().copied().unwrap_or(0);
+        // Include struct storage so empty lines and empty word markers are bounded too.
+        let line_bytes = std::mem::size_of::<LyricLine>() + text.len()
+            + words.iter().map(|w| std::mem::size_of::<LyricWord>() + w.text.len()).sum::<usize>();
         for t in stamps {
+            if line_bytes > MAX_EXPANDED_BYTES - expanded_bytes { break 'lines; }
+            expanded_bytes += line_bytes;
             let delta = i128::from(t) - i128::from(first);
             raw.push(LyricLine { time_ms: t, text: text.clone(), words: words.iter().map(|w| LyricWord {
                 time_ms: shift_time(w.time_ms, delta), text: w.text.clone(),
@@ -100,6 +113,22 @@ pub fn parse_lrc(src: &str) -> Vec<LyricLine> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn rejects_oversized_input() {
+        assert!(parse_lrc(&format!("[00:01]{}", "x".repeat(MAX_INPUT_BYTES))).is_empty());
+    }
+    #[test] fn limits_stamps_and_preserves_previous_lines() {
+        assert!(parse_lrc(&format!("{}x", "[00:01]".repeat(65))).len() <= 64);
+        let overflow = format!("[00:01]kept\n{}discarded", "[00:02]".repeat(65));
+        assert_eq!(parse_lrc(&overflow), vec![ll(1000, "kept")]);
+    }
+    #[test] fn bounds_expanded_words_and_text() {
+        let line = format!("{}<00:01>{}\n", "[00:01]".repeat(64), "x".repeat(20_000));
+        let lines = parse_lrc(&line.repeat(20));
+        let bytes: usize = lines.iter().map(|l| std::mem::size_of::<LyricLine>() + l.text.len()
+            + l.words.iter().map(|w| std::mem::size_of::<LyricWord>() + w.text.len()).sum::<usize>()).sum();
+        assert!(!lines.is_empty());
+        assert!(bytes <= MAX_EXPANDED_BYTES);
+    }
     fn ll(t: u64, s: &str) -> LyricLine { LyricLine { time_ms: t, text: s.into(), words: vec![] } }
 
     #[test] fn basic() { assert_eq!(parse_lrc("[00:12.34]Hello\n[01:02.5]World"), vec![ll(12340, "Hello"), ll(62500, "World")]); }

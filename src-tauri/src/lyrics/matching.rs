@@ -90,7 +90,7 @@ pub fn passes_guard(q: &Track, r: &LrclibRecord, _from_search: bool) -> bool {
 }
 
 fn non_empty(s: &Option<String>) -> Option<&str> {
-    s.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    s.as_deref().filter(|s| s.len() <= crate::lrc::MAX_INPUT_BYTES).map(str::trim).filter(|s| !s.is_empty())
 }
 
 /// Convert a record to the result it represents.
