@@ -77,10 +77,13 @@ impl AppCtx {
 
     /// Rebind while the caller holds the server lock, including any settings rollback.
     pub(crate) async fn rebind(&self, guard: &mut (ServerStatus, Option<Shutdown>)) -> ServerStatus {
+        self.rebind_on_port(guard, self.settings.get().port).await
+    }
+
+    pub(crate) async fn rebind_on_port(&self, guard: &mut (ServerStatus, Option<Shutdown>), port: u16) -> ServerStatus {
         guard.1.take(); // dropping the Shutdown stops the old listener
         // Give the OS a moment to release the old socket before rebinding the same port.
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let port = self.settings.get().port;
         let (status, sd) = start_server(port, self.hub.clone(), self.oauth.clone()).await;
         *guard = (status.clone(), sd);
         status
