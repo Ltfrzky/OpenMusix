@@ -112,7 +112,11 @@ async fn asset(Path(p): Path<String>) -> Response {
 async fn art(State(st): State<AppState>, Path(key): Path<String>) -> Response {
     match st.hub.art(&key) {
         Some(a) => (
-            [(header::CONTENT_TYPE, a.mime), (header::CACHE_CONTROL, "max-age=86400".to_string())],
+            [
+                (header::CONTENT_TYPE, a.mime),
+                (header::CACHE_CONTROL, "max-age=86400".to_string()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            ],
             a.bytes,
         )
             .into_response(),
@@ -277,7 +281,7 @@ pub async fn start_server(port: u16, hub: Arc<Hub>, oauth: Arc<dyn OAuthCallback
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hub::{Art, Hub, Snapshot};
+    use crate::hub::{Hub, Snapshot};
     use crate::settings::Mode;
     use futures_util::StreamExt;
     use std::sync::Arc;
@@ -331,11 +335,15 @@ mod tests {
         let (h, port, _sd) = boot().await;
         let url = format!("http://127.0.0.1:{port}/art/x");
         assert_eq!(reqwest::get(&url).await.unwrap().status(), 404);
-        h.set_art(Some(Art { key: "x".into(), mime: "image/png".into(), bytes: vec![1, 2, 3] }));
+        let bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        let art = crate::playback::system::art_from_bytes(bytes.clone(), "text/html").unwrap();
+        let url = format!("http://127.0.0.1:{port}/art/{}", art.key);
+        h.set_art(Some(art));
         let r = reqwest::get(&url).await.unwrap();
         assert_eq!(r.status(), 200);
         assert_eq!(r.headers()["content-type"], "image/png");
-        assert_eq!(r.bytes().await.unwrap().as_ref(), &[1, 2, 3]);
+        assert_eq!(r.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(r.bytes().await.unwrap().as_ref(), bytes.as_slice());
     }
 
     #[tokio::test]
