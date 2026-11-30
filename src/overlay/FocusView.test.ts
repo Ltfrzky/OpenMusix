@@ -77,3 +77,22 @@ test("font readiness remeasures and does nothing after destroy", async () => {
   await tick();
   expect(offsetTop).not.toHaveBeenCalled();
 });
+
+test.each([4, 7])("lineCount %i shows exactly that many lines", (lineCount) => {
+  const { container } = render(FocusView, {
+    ...props,
+    lines: Array.from({ length: 20 }, (_, i) => ({ timeMs: i * 1000, text: String(i) })),
+    index: 10,
+    style: { ...props.style, lineCount },
+  });
+  const lines = Array.from(container.querySelectorAll<HTMLElement>(".om-line"));
+  expect(lines).toHaveLength(20);
+  expect(lines.filter((line) => Number(line.style.opacity) > 0)).toHaveLength(lineCount);
+});
+
+test("before the first lyric, the first line keeps its dimmed look", () => {
+  const { container } = render(FocusView, { ...props, index: -1 });
+  const first = container.querySelector<HTMLElement>(".om-line")!;
+  expect(first.style.transform).toBe("scale(0.82)");
+  expect(first.style.opacity).toBe("0.55");
+});

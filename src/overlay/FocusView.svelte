@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { LyricLine, RomanDisplay, Style, Track } from "../lib/types";
   import RomanText from "./RomanText.svelte";
+  import { lineLook } from "./focusLook";
 
   let {
     lines,
@@ -28,7 +29,6 @@
   let column: HTMLDivElement | undefined = $state();
   let offset = $state(0);
   const anchor = $derived(Math.max(0, index));
-  const half = $derived(Math.floor(Math.max(1, style.lineCount) / 2));
 
   // Center the active line: translate the column so its middle sits at 50%.
   $effect(() => {
@@ -51,11 +51,9 @@
   });
 
   function look(i: number): string {
-    const d = Math.abs(i - anchor);
     if (index < 0 && i === 0) return "transform: scale(0.82); opacity: 0.55";
-    if (d > half) return "transform: scale(0.6); opacity: 0";
-    const [s, o] = d === 0 ? [1, 1] : d === 1 ? [0.82, 0.55] : d === 2 ? [0.7, 0.35] : [0.6, 0.2];
-    return `transform: scale(${s}); opacity: ${o}`;
+    const { scale, opacity } = lineLook(i, anchor, style.lineCount);
+    return `transform: scale(${scale}); opacity: ${opacity}`;
   }
 </script>
 

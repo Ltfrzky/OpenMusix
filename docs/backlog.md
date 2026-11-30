@@ -373,7 +373,7 @@ Audit of `feat/improvement-loop` @ `0eada32` (2026-11-30), after Sprints 1–5. 
 | I-14 | A stale Spotify sample keeps the overlay "playing" after the connection drops | Improvement | P2 | M | RISKY | `playback/spotify.rs` |
 | F-7 | `/currentline.txt`: the current lyric line as plain text for OBS | Feature | P2 | M | RISKY | `server.rs`, `panel/ObsUrl.svelte`, `README.md` |
 
-### B-14 · Focus "Lines shown" shows one extra line for even values
+### B-14 · Done · Sprint 6 · Focus "Lines shown" shows one extra line for even values
 - **Type:** Bug · **Priority:** P1 · **Effort:** S · **Risk:** not risky (presentation only; no timing change)
 - **Files:** `src/overlay/FocusView.svelte`, `src/overlay/focusLook.ts` (new pure helper) with a Vitest file, `src/overlay/FocusView.test.ts`
 - **Rationale:** `FocusView` derives `half = floor(lineCount / 2)` (`src/overlay/FocusView.svelte:31`) and hides a line only when `|i - anchor| > half` (`:56`). That shows `2 * half + 1` lines, always an odd number: the slider's 2 shows 3 lines, 4 shows 5, 6 shows 7, 8 shows 9. The label says "Lines shown" (`src/panel/StyleEditor.svelte:80`), and the Widget view does it right (`WidgetView.svelte:30` slices exactly `lineCount`). No overlay test mentions `lineCount`, so it was never checked.
