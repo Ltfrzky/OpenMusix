@@ -71,6 +71,10 @@ pub fn run() {
                 roman,
                 packs,
             });
+            {
+                let lyrics = ctx.lyrics.clone();
+                tauri::async_runtime::spawn_blocking(move || { lyrics.cache.prune(std::time::SystemTime::now()); });
+            }
             ctx.sync_settings();
             app.manage(ctx.clone());
 

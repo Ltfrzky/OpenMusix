@@ -263,7 +263,7 @@ Audit of `feat/improvement-loop` @ `50bd5da` (2026-11-30), after Sprints 1–3. 
   - Wiremock test: the full-name search returns `[]`, the primary-artist search returns a matching synced record → `Synced`. Another test: a record with an unrelated artist from the second search is rejected by the guard. A single-artist track makes no extra request (`expect(n)` on the mock).
   - A network error on any step still returns `Err` and is not cached.
 
-### I-9 · Prune expired lyrics-cache files
+### I-9 · Done · Sprint 4 · Prune expired lyrics-cache files
 - **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (cache only; failures are ignored)
 - **Rationale:** `LyricsCache::get` (`src-tauri/src/lyrics/cache.rs:44-56`) treats an entry older than its TTL (7 days for `NotFound`, 30 days otherwise) as a miss but never deletes it, and nothing else does except the manual "Clear lyrics cache". The folder only grows, one file per song ever played.
 - **Proposed change:** `LyricsCache::prune(now) -> usize` removes files that are expired by the same TTL rules, plus unreadable or corrupt ones. Run it once on a background task at startup. Failures are logged and ignored.

@@ -22,6 +22,13 @@ struct Entry {
     result: LyricsResult,
 }
 
+impl Entry {
+    fn expired(&self, now: SystemTime) -> bool {
+        let ttl = if self.result == LyricsResult::NotFound { NOT_FOUND_TTL } else { FOUND_TTL };
+        secs(now).saturating_sub(self.stored_at) > ttl.as_secs()
+    }
+}
+
 pub struct LyricsCache {
     dir: PathBuf,
 }
@@ -50,9 +57,39 @@ impl LyricsCache {
             (None, Some(_)) => return None,
             _ => {}
         }
-        let ttl = if e.result == LyricsResult::NotFound { NOT_FOUND_TTL } else { FOUND_TTL };
-        let age = secs(now).saturating_sub(e.stored_at);
-        (age <= ttl.as_secs()).then_some(e.result)
+        (!e.expired(now)).then_some(e.result)
+    }
+
+    /// Remove expired or unreadable JSON entries; leave in-progress writes alone.
+    pub fn prune(&self, now: SystemTime) -> usize {
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound { tracing::warn!("lyrics cache prune failed: {e}"); }
+                return 0;
+            }
+        };
+        let mut removed = 0;
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => { tracing::warn!("lyrics cache entry unreadable: {e}"); continue; }
+            };
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "json") || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                continue;
+            }
+            let expired = std::fs::read(&path).ok()
+                .and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok())
+                .is_none_or(|entry| entry.expired(now));
+            if expired {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => removed += 1,
+                    Err(e) => tracing::warn!("lyrics cache prune could not remove {}: {e}", path.display()),
+                }
+            }
+        }
+        removed
     }
 
     /// Best effort: failures are logged and ignored (the cache is an optimisation).
@@ -128,6 +165,26 @@ mod tests {
         let d = tempfile::tempdir().unwrap(); let c = LyricsCache::new(d.path().into());
         c.put("k", &LyricsResult::NotFound, None, t0());
         assert!(c.get("k", Some(200_000), t0()).is_none());
+    }
+    #[test] fn prune_uses_result_ttls_and_preserves_survivors_and_temporary_files() {
+        let d = tempfile::tempdir().unwrap(); let c = LyricsCache::new(d.path().into());
+        let now = t0() + Duration::from_secs(40 * DAY);
+        let synced = LyricsResult::Synced(vec![LyricLine { time_ms: 1, text: "hi".into() }]);
+        for (key, result, age) in [
+            ("miss-old", &LyricsResult::NotFound, 8), ("miss-new", &LyricsResult::NotFound, 6),
+            ("sync-old", &synced, 31), ("sync-new", &synced, 29),
+            ("miss-boundary", &LyricsResult::NotFound, 7), ("sync-boundary", &synced, 30),
+        ] { c.put(key, result, Some(200_000), now - Duration::from_secs(age * DAY)); }
+        std::fs::write(d.path().join("corrupt.json"), "oops").unwrap();
+        std::fs::write(d.path().join("fresh.tmp"), "pending").unwrap();
+        assert_eq!(c.prune(now), 3);
+        for key in ["miss-old", "sync-old"] { assert!(!c.path(key).exists()); }
+        assert!(!d.path().join("corrupt.json").exists());
+        assert!(d.path().join("fresh.tmp").exists());
+        for key in ["miss-new", "miss-boundary"] { assert_eq!(c.get(key, Some(200_000), now), Some(LyricsResult::NotFound)); }
+        for key in ["sync-new", "sync-boundary"] { assert_eq!(c.get(key, Some(200_000), now), Some(synced.clone())); }
+        assert_eq!(c.prune(now), 0);
+        assert_eq!(LyricsCache::new(d.path().join("missing")).prune(now), 0);
     }
     #[test] fn clear_empties() {
         let d = tempfile::tempdir().unwrap(); let c = LyricsCache::new(d.path().join("sub"));
