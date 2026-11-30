@@ -4,11 +4,20 @@ import { BUNDLED_FONTS, PRESETS } from "../lib/presets";
 const SHADOW = "0 2px 14px rgba(0,0,0,0.55), 0 1px 3px rgba(0,0,0,0.65)";
 const OUTLINE = "-1.5px -1.5px 0 #000, 1.5px -1.5px 0 #000, -1.5px 1.5px 0 #000, 1.5px 1.5px 0 #000, 0 0 10px rgba(0,0,0,0.45)";
 
-// Only literal colours: no declarations, URLs or CSS functions with nested arguments.
+// Reject injection before asking the browser to validate colour syntax.
+const UNSAFE_COLOR = /[;{}<>"'\\\x00-\x1f\x7f-\x9f]|url\(|var\(|expression/i;
 const NUMBER = String.raw`[+-]?(?:\d*\.\d+|\d+)%?`;
-const CHANNELS = String.raw`\s*${NUMBER}\s*,\s*${NUMBER}\s*,\s*${NUMBER}\s*`;
-const COLOR = new RegExp(String.raw`^(?:#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})|[a-z]+|(?:rgb|hsl)\(${CHANNELS}\)|(?:rgba|hsla)\(${CHANNELS},\s*${NUMBER}\s*\))$`, "i");
-const safeColor = (value: string, fallback: string) => COLOR.test(value) ? value : fallback;
+const HUE = String.raw`[+-]?(?:\d*\.\d+|\d+)(?:deg|grad|rad|turn)?`;
+const CHANNELS = (first: string) => String.raw`(?:\s*${first}\s*,\s*${NUMBER}\s*,\s*${NUMBER}(?:\s*,\s*${NUMBER})?|\s*${first}\s+${NUMBER}\s+${NUMBER}(?:\s*\/\s*${NUMBER})?)\s*`;
+const NAMED_COLORS = "black|silver|gray|grey|white|maroon|red|purple|fuchsia|green|lime|olive|yellow|navy|blue|teal|aqua|orange|rebeccapurple|transparent|currentcolor";
+const COLOR = new RegExp(String.raw`^(?:#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})|${NAMED_COLORS}|rgba?\(${CHANNELS(NUMBER)}\)|hsla?\(${CHANNELS(HUE)}\))$`, "i");
+const safeColor = (value: string, fallback: string) => {
+  if (UNSAFE_COLOR.test(value)) return fallback;
+  const valid = typeof CSS !== "undefined" && typeof CSS.supports === "function"
+    ? CSS.supports("color", value)
+    : COLOR.test(value);
+  return valid ? value : fallback;
+};
 
 export function fontStack(family: string): string {
   const f = family.replace(/[";{}\\<\x00-\x1f\x7f-\x9f]/g, "");
