@@ -130,9 +130,11 @@ impl Default for Styles {
 fn merge_onto<T: Serialize + serde::de::DeserializeOwned>(base: T, patch: Option<serde_json::Value>) -> T {
     let Some(serde_json::Value::Object(patch)) = patch else { return base };
     let mut v = serde_json::to_value(&base).expect("serializable");
-    if let serde_json::Value::Object(m) = &mut v {
-        for (k, val) in patch {
-            m.insert(k, val);
+    for (key, value) in patch {
+        let mut candidate = v.clone();
+        candidate[&key] = value;
+        if serde_json::from_value::<T>(candidate.clone()).is_ok() {
+            v = candidate;
         }
     }
     serde_json::from_value(v).unwrap_or(base)
@@ -245,6 +247,28 @@ fn salvage_settings(bytes: &[u8]) -> Option<Settings> {
                 field(base, path, value);
                 path.pop();
             }
+        } else if let serde_json::Value::Array(values) = value {
+            let mut slot = &mut candidate;
+            for key in path.iter() { slot = &mut slot[key]; }
+            *slot = serde_json::json!([]);
+            if serde_json::from_value::<Settings>(candidate.clone()).is_err() {
+                tracing::warn!("invalid settings field {}; using its default", path.join("."));
+                return;
+            }
+            let mut dropped = 0;
+            for value in values {
+                let mut next = candidate.clone();
+                let mut slot = &mut next;
+                for key in path.iter() { slot = &mut slot[key]; }
+                slot.as_array_mut().expect("array field").push(value);
+                if serde_json::from_value::<Settings>(next.clone()).is_ok() {
+                    candidate = next;
+                } else {
+                    dropped += 1;
+                }
+            }
+            *base = candidate;
+            tracing::warn!("invalid settings array {}; dropped {} elements", path.join("."), dropped);
         } else {
             tracing::warn!("invalid settings field {}; using its default", path.join("."));
         }
@@ -450,6 +474,101 @@ mod tests {
         assert_eq!(saved.romanize, Romanize { enabled: true, display: RomanDisplay::Below });
         assert_eq!(saved.track_offsets_ms, HashMap::from([("a|b".into(), 100)]));
         assert_eq!(saved.hidden_tracks, ["a|b"]);
+    }
+
+    #[test] fn salvage_hidden_tracks_keeps_valid_elements_and_rewrites_once() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        let bytes = br#"{"port":9000,"hiddenTracks":["a|b",5,null,"c|d"],"trackOffsetsMs":{"a|b":100,"bad":"oops","c|d":-200},"trackKeysMigrated":true}"#;
+        std::fs::write(&p, bytes).unwrap();
+        let saved = SettingsStore::load(p.clone()).get();
+        assert_eq!(saved.hidden_tracks, ["a|b", "c|d"]);
+        assert_eq!(saved.port, 9000);
+        assert_eq!(saved.track_offsets_ms, HashMap::from([("a|b".into(), 100), ("c|d".into(), -200)]));
+        assert!(saved.track_keys_migrated);
+        let backup = d.path().join("settings.json.bak");
+        assert_eq!(std::fs::read(&backup).unwrap(), bytes);
+        let mut rewritten = std::fs::read(&p).unwrap();
+        assert_eq!(serde_json::from_slice::<Settings>(&rewritten).unwrap(), saved);
+        assert_ne!(rewritten, bytes);
+        // Whitespace makes a second rewrite observable without relying on timestamps.
+        rewritten.push(b'\n');
+        std::fs::write(&p, &rewritten).unwrap();
+        assert_eq!(SettingsStore::load(p.clone()).get(), saved);
+        assert_eq!(std::fs::read(&p).unwrap(), rewritten);
+        assert_eq!(std::fs::read(backup).unwrap(), bytes);
+    }
+    #[test] fn salvage_hidden_tracks_with_no_valid_elements_uses_empty_list() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        std::fs::write(&p, br#"{"port":9000,"hiddenTracks":[5,null,{}],"trackKeysMigrated":true}"#).unwrap();
+        let saved = SettingsStore::load(p).get();
+        assert!(saved.hidden_tracks.is_empty());
+        assert_eq!(saved.port, 9000);
+    }
+    #[test] fn salvage_array_in_scalar_field_keeps_other_settings() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        std::fs::write(&p, br#"{"port":[5,null],"hiddenTracks":["a|b"],"trackOffsetsMs":{"a|b":150},"trackKeysMigrated":true}"#).unwrap();
+        let saved = SettingsStore::load(p).get();
+        assert_eq!(saved.port, DEFAULT_PORT);
+        assert_eq!(saved.hidden_tracks, ["a|b"]);
+        assert_eq!(saved.track_offsets_ms, HashMap::from([("a|b".into(), 150)]));
+    }
+    #[test] fn salvage_hidden_tracks_still_runs_legacy_migration() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        std::fs::write(&p, br#"{"hiddenTracks":["artist|song(tv size)",5,null,"c|d"],"trackOffsetsMs":{"artist|song(tv size)":150}}"#).unwrap();
+        let saved = SettingsStore::load(p.clone()).get();
+        assert_eq!(saved.hidden_tracks, ["artist|song", "c|d"]);
+        assert_eq!(saved.track_offsets_ms, HashMap::from([("artist|song".into(), 150)]));
+        assert!(saved.track_keys_migrated);
+        assert_eq!(SettingsStore::load(p).get(), saved);
+    }
+    #[test] fn invalid_style_field_preserves_other_fields_and_widget() {
+        for (field, bad) in [("effect", serde_json::json!("glow")), ("fontSizePx", serde_json::json!("big"))] {
+            let mut focus = Style::spotlight();
+            focus.font_family = "Custom font".into();
+            focus.font_size_px = 60;
+            focus.line_count = 5;
+            focus.text_color = "#123456".into();
+            focus.highlight_color = "#ABCDEF".into();
+            focus.effect = TextEffect::Outline;
+            let mut widget = Style::glass();
+            widget.font_family = "Custom widget".into();
+            widget.font_size_px = 35;
+            let mut json = serde_json::json!({"styles":{"focus":focus,"widget":widget}});
+            json["styles"]["focus"][field] = bad;
+            if field == "effect" { focus.effect = Style::spotlight().effect; }
+            else { focus.font_size_px = Style::spotlight().font_size_px; }
+            let saved: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(saved.styles.focus, focus, "{field}");
+            assert_eq!(saved.styles.widget, widget, "{field}");
+        }
+    }
+    #[test] fn non_object_focus_style_uses_default() {
+        for focus in [serde_json::json!(5), serde_json::json!(null), serde_json::json!([]), serde_json::json!("bad")] {
+            let saved: Settings = serde_json::from_value(serde_json::json!({"styles":{"focus":focus,"widget":{"fontSizePx":35}}})).unwrap();
+            assert_eq!(saved.styles.focus, Style::spotlight());
+            assert_eq!(saved.styles.widget, Style { font_size_px: 35, ..Style::glass() });
+        }
+    }
+    #[test] fn valid_arrays_and_styles_roundtrip_without_recovery_or_rewrite() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        let expected = Settings {
+            port: 9000,
+            hidden_tracks: vec!["a|b".into(), "c|d".into()],
+            track_offsets_ms: HashMap::from([("a|b".into(), 150)]),
+            styles: Styles {
+                focus: Style { font_family: "Custom font".into(), font_size_px: 60, line_count: 5,
+                    effect: TextEffect::Outline, ..Style::spotlight() },
+                widget: Style { font_size_px: 35, ..Style::glass() },
+            },
+            ..Default::default()
+        };
+        let mut bytes = serde_json::to_vec(&expected).unwrap();
+        bytes.push(b'\n');
+        std::fs::write(&p, &bytes).unwrap();
+        assert_eq!(SettingsStore::load(p.clone()).get(), expected);
+        assert_eq!(std::fs::read(&p).unwrap(), bytes);
+        assert!(!d.path().join("settings.json.bak").exists());
+        assert_eq!(serde_json::from_slice::<Settings>(&bytes).unwrap(), expected);
     }
 
     #[test] fn corrupt_file_backed_up() {

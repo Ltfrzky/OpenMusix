@@ -314,7 +314,7 @@ Audit of `feat/improvement-loop` @ `5f6e775` (2026-11-30), after Sprints 1–4. 
   - Wiremock tests in `lrclib.rs`: a `/api/search` array with one `duration: null` record and one valid matching record returns the valid record's lyrics. An array whose only record is malformed returns `NotFound`, not `Err`. A body of `not json` still returns `Err(Network)`; a 503 is unchanged.
   - Existing `lrclib` and `matching` tests pass.
 
-### I-10 · Salvage settings per array element and per style field — **RISKY** (settings data)
+### I-10 · Done · Sprint 5 · Salvage settings per array element and per style field — **RISKY** (settings data)
 - **Type:** Improvement · **Priority:** P1 · **Effort:** M · **Risk:** RISKY: touches settings loading and persisted data
 - **Files:** `src-tauri/src/settings.rs`
 - **Rationale:** I-7's `salvage_settings` (`src-tauri/src/settings.rs:234-256`) recurses only into JSON objects (`:242`). Arrays are treated as one value, so a single bad entry in `hiddenTracks` (a number or `null` from a hand edit or a future format) makes the array fail, and line 249 drops the entire hidden list. Every song the user hid because of wrong lyrics would show its lyrics again on the next start. A second gap sits next to it: `Styles::deserialize` (`:144-149`) calls `merge_onto`, whose `serde_json::from_value(v).unwrap_or(base)` (`:136`) throws away the *whole* style when one field is bad, e.g. `"effect": "glow"` or `"fontSizePx": "big"` resets the user's focus font, colours, size and line count to defaults. That path never errors, so I-7's salvage never sees it.
