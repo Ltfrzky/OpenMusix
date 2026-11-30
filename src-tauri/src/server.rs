@@ -120,9 +120,16 @@ async fn art(State(st): State<AppState>, Path(key): Path<String>) -> Response {
     }
 }
 
+fn now_playing_line(track: &crate::model::Track) -> String {
+    let title = track.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let artist = track.artist.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.is_empty() { return String::new(); }
+    if artist.is_empty() { title } else { format!("{artist} - {title}") }
+}
+
 async fn nowplaying_text(State(st): State<AppState>) -> Response {
     let text = st.hub.current().now_playing
-        .map(|np| format!("{} - {}", np.track.artist, np.track.title))
+        .map(|np| now_playing_line(&np.track))
         .unwrap_or_default();
     ([(header::CACHE_CONTROL, "no-store")], text).into_response()
 }
@@ -399,6 +406,31 @@ mod tests {
         let json = reqwest::get(&url).await.unwrap().json::<serde_json::Value>().await.unwrap();
         assert!(json["positionMs"].as_u64().unwrap() >= 6000);
         assert!(json["durationMs"].is_null());
+    }
+
+    #[test]
+    fn now_playing_text_is_one_readable_line() {
+        for (artist, title, expected) in [
+            ("", "Title", "Title"), ("  ", "Title", "Title"),
+            ("Artist", "Title", "Artist - Title"),
+            (" A\t B ", " Song\r\n title ", "A B - Song title"),
+            ("Artist", " \n ", ""),
+        ] {
+            let track = crate::model::Track { title: title.into(), artist: artist.into(), ..Default::default() };
+            assert_eq!(now_playing_line(&track), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn nowplaying_text_without_artist() {
+        let (hub, port, _sd) = boot().await;
+        hub.modify(|s| s.now_playing = Some(crate::model::NowPlaying {
+            track: crate::model::Track { title: "Song\nTitle".into(), ..Default::default() },
+            position_ms: 0, sampled_at: 0, is_playing: false, source: crate::model::Source::System,
+        }));
+        let response = reqwest::get(format!("http://127.0.0.1:{port}/nowplaying.txt")).await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.text().await.unwrap(), "Song Title");
     }
 
     #[tokio::test]

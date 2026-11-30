@@ -237,7 +237,7 @@ Audit of `feat/improvement-loop` @ `50bd5da` (2026-11-30), after Sprints 1–3. 
   - Cargo test: with two matching files in the folder, `find_local` always returns the one that sorts first.
   - The README "Your own lyrics" section says files may be UTF-8 or UTF-16 (one sentence).
 
-### B-11 · `/nowplaying.txt` prints `" - Title"` when the artist is empty
+### B-11 · Done · Sprint 4 · `/nowplaying.txt` prints `" - Title"` when the artist is empty
 - **Type:** Bug · **Priority:** P2 · **Effort:** S · **Risk:** not risky
 - **Rationale:** `nowplaying_text` (`src-tauri/src/server.rs:123-128`) always formats `"{artist} - {title}"`. The Windows source accepts an empty artist (it only rejects an empty title, `playback/windows.rs`, `read`), so an OBS Text source shows `" - Song"`. A title containing a line break (some web players) also splits the OBS Text source into two lines.
 - **Proposed change:** A pure `now_playing_line(&Track) -> String`: `Artist - Title`, only the title when the artist is blank, empty when the title is blank; whitespace runs and line breaks collapse to single spaces.
