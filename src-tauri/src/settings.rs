@@ -1,7 +1,8 @@
 //! Persistent settings (JSON in the app data dir). Every struct defaults field-by-field.
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
 
 pub const MAX_CUSTOM_CSS_BYTES: usize = 32 * 1024;
@@ -361,32 +362,57 @@ fn salvage_settings(bytes: &[u8]) -> Option<Settings> {
 pub struct SettingsStore {
     path: PathBuf,
     current: RwLock<Settings>,
+    backup_before_update: AtomicBool,
 }
 
 impl SettingsStore {
-    /// Never fails: a missing file gives defaults; a corrupt one is copied to `.bak` first.
-    pub fn load(path: PathBuf) -> Self {
-        let mut rewrite = std::fs::read(&path).ok()
-            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+    /// Recover readable startup settings and determine whether they need persisting.
+    fn recover_readable(path: &Path, bytes: &[u8]) -> (Settings, bool) {
+        let mut rewrite = serde_json::from_slice::<serde_json::Value>(bytes).ok()
             .is_none_or(|v| v.get("apiToken").is_none());
-        let mut settings = match std::fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
-                Ok(s) => s,
-                Err(e) => {
-                    tracing::warn!("settings unreadable ({e}); backing up and salvaging valid fields");
-                    let mut bak = path.clone().into_os_string();
-                    bak.push(".bak");
-                    let _ = std::fs::write(PathBuf::from(bak), &bytes);
-                    salvage_settings(&bytes).inspect(|_| { rewrite = true; }).unwrap_or_default()
-                }
-            },
-            Err(_) => Settings::default(),
+        let mut settings = match serde_json::from_slice::<Settings>(bytes) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("settings unreadable ({e}); backing up and salvaging valid fields");
+                let mut bak = path.as_os_str().to_os_string();
+                bak.push(".bak");
+                let _ = std::fs::write(PathBuf::from(bak), bytes);
+                salvage_settings(bytes).inspect(|_| { rewrite = true; }).unwrap_or_default()
+            }
         };
         rewrite |= !settings.track_keys_migrated;
         settings.migrate_track_keys();
         rewrite |= settings.migrate_nested_bracket_keys();
         settings.clamp();
-        let store = Self { path, current: RwLock::new(settings) };
+        (settings, rewrite)
+    }
+
+    /// Never fails: a missing file gives defaults; a corrupt one is copied to `.bak` first.
+    pub fn load(path: PathBuf) -> Self {
+        let mut read = std::fs::read(&path);
+        // Allow about one second for an AV/sync sharing lock to clear at startup.
+        // Keep the same retry branches fast in unit tests.
+        let retry_delay = std::time::Duration::from_millis(if cfg!(test) { 1 } else { 100 });
+        for _ in 0..10 {
+            match &read {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    std::thread::sleep(retry_delay);
+                    read = std::fs::read(&path);
+                }
+                _ => break,
+            }
+        }
+        let mut backup_before_update = false;
+        let (settings, rewrite) = match read {
+            Ok(bytes) => Self::recover_readable(&path, &bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Settings::default(), true),
+            Err(e) => {
+                tracing::warn!("could not read settings after retries ({e}); using defaults in memory and deferring backup until update");
+                backup_before_update = true;
+                (Settings::default(), false)
+            }
+        };
+        let store = Self { path, current: RwLock::new(settings), backup_before_update: AtomicBool::new(backup_before_update) };
         if rewrite
             && let Err(e) = store.update(|_| {}) {
                 tracing::warn!("could not persist settings recovery or migration: {e}");
@@ -413,7 +439,19 @@ impl SettingsStore {
         }
         let tmp = self.path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(&next)?)?;
+        // The settings write lock serializes this flag with the replacement below.
+        // Keep it set on failure so a later update can still preserve the original.
+        if self.backup_before_update.load(Ordering::Relaxed) {
+            let mut bak = self.path.clone().into_os_string();
+            bak.push(".bak");
+            if let Err(e) = std::fs::copy(&self.path, PathBuf::from(bak))
+                && e.kind() != std::io::ErrorKind::NotFound {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e);
+                }
+        }
         std::fs::rename(&tmp, &self.path)?;
+        self.backup_before_update.store(false, Ordering::Relaxed);
         *guard = next.clone();
         Ok(next)
     }
@@ -422,6 +460,133 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn failed_deferred_backup_preserves_original_and_allows_retry() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        std::fs::create_dir(&p).unwrap();
+        let store = SettingsStore::load(p.clone());
+        let current = store.get();
+        std::fs::remove_dir(&p).unwrap();
+        let original = br#"{"port":9000,"hiddenTracks":["artist|song"]}"#;
+        std::fs::write(&p, original).unwrap();
+        let backup = p.with_extension("json.bak");
+        std::fs::create_dir(&backup).unwrap();
+
+        assert!(store.update(|s| s.port = 8000).is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), original);
+        assert_eq!(store.get(), current);
+        assert!(!p.with_extension("json.tmp").exists());
+
+        std::fs::remove_dir(&backup).unwrap();
+        let saved = store.update(|s| s.port = 8000).unwrap();
+        assert_eq!(std::fs::read(&backup).unwrap(), original);
+        assert_eq!(saved, Settings { port: 8000, ..current });
+        assert_eq!(store.get(), saved);
+        assert_eq!(serde_json::from_slice::<Settings>(&std::fs::read(&p).unwrap()).unwrap(), saved);
+    }
+
+    #[test] fn update_after_failed_read_uses_current_settings() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        std::fs::create_dir(&p).unwrap();
+        let store = SettingsStore::load(p.clone());
+        let current = store.get();
+        std::fs::remove_dir(&p).unwrap();
+        let original = br#"{"port":9000,"hiddenTracks":["artist|song"],"hotkey":"Ctrl+Alt+K"}"#;
+        std::fs::write(&p, original).unwrap();
+        let saved = store.update(|s| {
+            assert_eq!(*s, current);
+            s.mode = Mode::Widget;
+        }).unwrap();
+        let expected = Settings { mode: Mode::Widget, ..current };
+        assert_eq!(saved, expected);
+        assert_eq!(store.get(), expected);
+        assert_eq!(SettingsStore::load(p.clone()).get(), expected);
+        assert_eq!(std::fs::read(p.with_extension("json.bak")).unwrap(), original);
+    }
+
+    #[test] fn failed_update_after_failed_read_does_not_change_current() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        std::fs::create_dir(&p).unwrap();
+        let store = SettingsStore::load(p.clone());
+        let current = store.get();
+        std::fs::remove_dir(&p).unwrap();
+        let original = br#"{"port":9000,"hiddenTracks":["artist|song"]}"#;
+        std::fs::write(&p, original).unwrap();
+        let tmp = p.with_extension("json.tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        assert!(store.update(|s| s.mode = Mode::Widget).is_err());
+        assert_eq!(store.get(), current);
+        assert_eq!(std::fs::read(&p).unwrap(), original);
+        std::fs::remove_dir(&tmp).unwrap();
+        let saved = store.update(|s| s.mode = Mode::Widget).unwrap();
+        assert_eq!(saved, Settings { mode: Mode::Widget, ..current });
+        assert_eq!(std::fs::read(p.with_extension("json.bak")).unwrap(), original);
+    }
+
+    #[test] fn failed_read_leaves_directory_and_disk_untouched() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        std::fs::create_dir(&p).unwrap();
+        std::fs::write(p.join("keep"), "original").unwrap();
+        let saved = SettingsStore::load(p.clone()).get();
+        assert_eq!(saved, Settings { api_token: saved.api_token.clone(), ..Settings::default() });
+        assert!(p.is_dir());
+        assert_eq!(std::fs::read(p.join("keep")).unwrap(), b"original");
+        assert!(!p.with_extension("json.tmp").exists());
+        assert!(!p.with_extension("json.bak").exists());
+    }
+
+    #[test] fn failed_read_backs_up_recovered_original_only_on_first_update() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        std::fs::create_dir(&p).unwrap();
+        let store = SettingsStore::load(p.clone());
+        // A failed replacement must not consume the deferred backup.
+        assert!(store.update(|s| s.port = 8000).is_err());
+        std::fs::remove_dir(&p).unwrap();
+        let original = br#"{"port":9000,"hiddenTracks":["artist|song"]}"#;
+        std::fs::write(&p, original).unwrap();
+        let saved = store.update(|s| s.port = 8000).unwrap();
+        let backup = p.with_extension("json.bak");
+        assert_eq!(std::fs::read(&backup).unwrap(), original);
+        assert_eq!(serde_json::from_slice::<Settings>(&std::fs::read(&p).unwrap()).unwrap(), saved);
+        store.update(|s| s.port = 8001).unwrap();
+        assert_eq!(std::fs::read(backup).unwrap(), original);
+    }
+
+    #[test] fn failed_read_update_succeeds_when_original_cannot_be_copied() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        std::fs::create_dir(&p).unwrap();
+        let store = SettingsStore::load(p.clone());
+        std::fs::remove_dir(&p).unwrap();
+        let saved = store.update(|s| s.port = 8000).unwrap();
+        assert_eq!(SettingsStore::load(p.clone()).get(), saved);
+        assert!(!p.with_extension("json.bak").exists());
+    }
+
+    #[test] fn missing_file_is_created_with_defaults() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        let saved = SettingsStore::load(p.clone()).get();
+        assert_eq!(saved, Settings { api_token: saved.api_token.clone(), ..Settings::default() });
+        assert_eq!(serde_json::from_slice::<Settings>(&std::fs::read(&p).unwrap()).unwrap(), saved);
+        assert!(!p.with_extension("json.bak").exists());
+    }
+
+    #[cfg(windows)]
+    #[test] fn sharing_violation_preserves_original_for_deferred_backup() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        let original = br#"{"port":9000,"hiddenTracks":["artist|song"]}"#;
+        std::fs::write(&p, original).unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&p).unwrap();
+        let store = SettingsStore::load(p.clone());
+        drop(lock);
+        assert_eq!(std::fs::read(&p).unwrap(), original);
+        assert!(!p.with_extension("json.tmp").exists());
+        assert!(!p.with_extension("json.bak").exists());
+        let saved = store.update(|s| s.port = 8000).unwrap();
+        assert!(saved.hidden_tracks.is_empty());
+        assert_eq!(saved.port, 8000);
+        assert_eq!(std::fs::read(p.with_extension("json.bak")).unwrap(), original);
+    }
+
     #[test] fn projection_serializes_rotation_and_token_publication() {
         let dir = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(SettingsStore::load(dir.path().join("settings.json")));
