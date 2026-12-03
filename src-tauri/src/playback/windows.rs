@@ -1,6 +1,6 @@
 //! Windows media session (GSMTC) source. Event-driven: re-reads only when Windows says something changed.
 use super::system::{art_from_bytes, now_unix_ms, pick_session, wait_for_wake, SessionInfo, Wake, RESCAN_INTERVAL};
-use super::{PlaybackEvent, SourceSnapshot};
+use super::{next_thumbnail_attempt, PlaybackEvent, SourceSnapshot};
 use crate::hub::{Art, Hub};
 use crate::model::Track;
 use std::sync::mpsc as std_mpsc;
@@ -101,8 +101,8 @@ mod imp {
         art_from_bytes(bytes, &mime)
     }
 
-    /// Returns the snapshot plus the art (only re-read when the track identity changed).
-    fn read(s: &Session, last_track_id: &mut String, hub: &Hub) -> windows::core::Result<Option<SourceSnapshot>> {
+    /// Returns the snapshot, retrying missing art up to five times per track.
+    fn read(s: &Session, last_track_id: &mut String, thumbnail_tries: &mut u8, hub: &Hub) -> windows::core::Result<Option<SourceSnapshot>> {
         let props = s.TryGetMediaPropertiesAsync()?.get()?;
         let title = props.Title()?.to_string();
         if title.trim().is_empty() {
@@ -120,8 +120,10 @@ mod imp {
         let is_playing = info(s).is_playing;
 
         let track_id = format!("{title}\u{1f}{artist}\u{1f}{}", album.clone().unwrap_or_default());
-        if *last_track_id != track_id {
-            *last_track_id = track_id;
+        let track_changed = *last_track_id != track_id;
+        *last_track_id = track_id;
+        if let Some(attempt) = next_thumbnail_attempt(track_changed, hub.current_art_key().is_some(), *thumbnail_tries) {
+            *thumbnail_tries = attempt;
             hub.set_art(read_thumbnail(&props));
         }
         let art_url = hub.current_art_key().map(|k| format!("/art/{k}"));
@@ -146,6 +148,7 @@ mod imp {
 
         let mut subscribed: Option<Subscribed> = None;
         let mut last_track_id = String::new();
+        let mut thumbnail_tries = 0;
         let mut last_sent: Option<Option<SourceSnapshot>> = None;
         let _ = poke.send(());
         loop {
@@ -176,7 +179,7 @@ mod imp {
                 }
             }
             let snap = match &chosen {
-                Some(s) => read(s, &mut last_track_id, &hub).unwrap_or_else(|e| {
+                Some(s) => read(s, &mut last_track_id, &mut thumbnail_tries, &hub).unwrap_or_else(|e| {
                     tracing::warn!("GSMTC read failed: {e:?}");
                     None
                 }),
