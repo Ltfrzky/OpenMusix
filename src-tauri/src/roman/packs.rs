@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -164,14 +164,20 @@ fn move_aside(
     final_dir: &Path,
     bad: &Path,
     rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    if final_dir.exists() {
-        if bad.exists() {
-            std::fs::remove_dir_all(bad)?;
-        }
-        rename(final_dir, bad)?;
+) -> std::io::Result<Option<PathBuf>> {
+    static NEXT_QUARANTINE: AtomicU64 = AtomicU64::new(0);
+    if !final_dir.exists() {
+        return Ok(None);
     }
-    Ok(())
+    loop {
+        let candidate = bad.with_extension(format!("bad-{}", NEXT_QUARANTINE.fetch_add(1, Ordering::Relaxed)));
+        // A previous process may have used this counter; never replace its quarantine.
+        if candidate.try_exists()? {
+            continue;
+        }
+        rename(final_dir, &candidate)?;
+        return Ok(Some(candidate));
+    }
 }
 
 pub struct PackManager {
@@ -289,6 +295,35 @@ impl PackManager {
             RomanLang::Ja => self.roman.set_ja(None),
             RomanLang::Ko => {}
         }
+    }
+
+    /// Try every quarantine, including legacy `.bad` directories, even if one is locked.
+    /// Callers unload first and decide whether cleanup errors are fatal.
+    fn cleanup_quarantines(&self, id: RomanLang) -> std::io::Result<()> {
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let prefix = format!("{}.bad", folder(id));
+        let mut first_error = None;
+        for entry in entries {
+            let result = (|| {
+                let entry = entry?;
+                if !entry.file_name().to_string_lossy().starts_with(&prefix) {
+                    return Ok(());
+                }
+                if entry.file_type()?.is_dir() {
+                    std::fs::remove_dir_all(entry.path())
+                } else {
+                    std::fs::remove_file(entry.path())
+                }
+            })();
+            if let Err(e) = result {
+                first_error.get_or_insert(e);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
     }
 
     pub fn list(&self) -> Vec<PackInfo> {
@@ -419,17 +454,19 @@ impl PackManager {
         }
         let bad = self.dir.join(format!("{}.bad", folder(spec.id)));
         if let Err(e) = self.load(spec.id, || {
-            // The replacement has loaded; locked leftovers can be cleaned by recover().
+            // The replacement has loaded; leftover cleanup is best-effort.
             let _ = std::fs::remove_dir_all(&bak);
-            let _ = std::fs::remove_dir_all(&bad);
+            let _ = self.cleanup_quarantines(spec.id);
         }) {
             self.unload(spec.id);
             let rollback = (|| -> std::io::Result<()> {
-                move_aside(&final_dir, &bad, rename)?;
+                let quarantined = move_aside(&final_dir, &bad, rename)?;
                 if bak.exists() {
                     rename_with_retry(&bak, &final_dir)?;
                 }
-                let _ = std::fs::remove_dir_all(&bad);
+                if let Some(quarantined) = quarantined {
+                    let _ = std::fs::remove_dir_all(quarantined);
+                }
                 Ok(())
             })();
             self.recover(spec.id);
@@ -457,13 +494,14 @@ impl PackManager {
         let load = || self.meta(id).is_some() && self.load(id, || {
             // Only discard backups once final data has loaded successfully.
             let _ = std::fs::remove_dir_all(&bak);
-            let _ = std::fs::remove_dir_all(&bad);
         }).is_ok();
         let mut loaded = load();
         if !loaded && bak.exists() {
             self.unload(id);
             // Preserve the backup if either rename fails; recovery can be retried later.
-            if move_aside(&final_dir, &bad, rename_with_retry).and_then(|()| rename_with_retry(&bak, &final_dir)).is_ok() {
+            if move_aside(&final_dir, &bad, rename_with_retry).and_then(|_| rename_with_retry(&bak, &final_dir)).is_ok() {
+                // A transient load failure may have displaced a newer usable pack. Retain it
+                // until a successful install or explicit removal, including across recovery retries.
                 loaded = load();
             }
         }
@@ -494,14 +532,21 @@ impl PackManager {
         }
         self.unload(id);
         // Remove recoverable leftovers first, so success can never resurrect a deleted pack.
-        for name in [format!("{}.bak", folder(id)), format!("{}.bad", folder(id)), folder(id).to_owned()] {
-            let dir = self.dir.join(name);
-            if dir.exists()
-                && let Err(e) = std::fs::remove_dir_all(dir)
-            {
-                self.recover(id);
-                return Err(e.into());
+        let removed = (|| -> std::io::Result<()> {
+            let bak = self.dir.join(format!("{}.bak", folder(id)));
+            if bak.exists() {
+                std::fs::remove_dir_all(bak)?;
             }
+            self.cleanup_quarantines(id)?;
+            let dir = self.dir.join(folder(id));
+            if dir.exists() {
+                std::fs::remove_dir_all(dir)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = removed {
+            self.recover(id);
+            return Err(e.into());
         }
         self.broken.lock().expect("broken lock").remove(&id);
         Ok(())
@@ -572,17 +617,21 @@ mod tests {
     }
     fn leftovers(dir: &std::path::Path) -> Vec<String> {
         std::fs::read_dir(dir).map(|r| r.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.ends_with(".part") || n.ends_with(".tmp") || n.ends_with(".bak") || n.ends_with(".bad")).collect()).unwrap_or_default()
+            .filter(|n| n.ends_with(".part") || n.ends_with(".tmp") || n.ends_with(".bak") || n.contains(".bad")).collect()).unwrap_or_default()
     }
 
     fn assert_old_pack(m: &PackManager, metadata: &[u8]) {
+        assert_old_pack_data(m, metadata);
+        assert!(leftovers(&m.dir).is_empty());
+    }
+
+    fn assert_old_pack_data(m: &PackManager, metadata: &[u8]) {
         assert_eq!(std::fs::read(m.dir.join("zh/pack.json")).unwrap(), metadata);
         assert_eq!(std::fs::read_to_string(m.dir.join("zh/pinyin.txt")).unwrap(), FIX);
         assert_eq!(std::fs::read(m.dir.join("zh/old-only")).unwrap(), b"old");
         assert!(m.roman.has(RomanLang::Zh));
         assert_eq!(m.roman.romanize(&["\u{4e2d}"]).lines, vec![Some("zh\u{014d}ng".into())]);
         assert_eq!(state(m, RomanLang::Zh), PackState::Installed);
-        assert!(leftovers(&m.dir).is_empty());
     }
 
     async fn installed_manager(dir: PathBuf) -> PackManager {
@@ -591,6 +640,71 @@ mod tests {
         let m = PackManager::new(dir, vec![spec(&server, &body)], Arc::new(Romanizer::new()));
         m.install(RomanLang::Zh, |_| {}).await.unwrap();
         m
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn locked_older_quarantines_do_not_block_later_rollback() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let mut m = installed_manager(d.path().join("packs")).await;
+        let metadata = std::fs::read(m.dir.join("zh/pack.json")).unwrap();
+        let mut held = Vec::new();
+        for name in ["zh.bad", "zh.bad-0"] {
+            let dir = m.dir.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("older"), "older quarantine").unwrap();
+            held.push(std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("older")).unwrap());
+        }
+        let body = make_zip(&[("pinyin.txt", b"invalid later update")]);
+        let server = serve(body.clone(), 0).await;
+        m.specs = vec![spec(&server, &body)];
+        let result = m.install(RomanLang::Zh, |_| {}).await;
+        drop(held);
+        assert!(matches!(result, Err(PackError::BadArchive(_))), "{result:?}");
+        assert_eq!(std::fs::read(m.dir.join("zh/pack.json")).unwrap(), metadata);
+        assert_eq!(m.roman.romanize(&["\u{4e2d}"]).lines, vec![Some("zh\u{014d}ng".into())]);
+        assert_eq!(state(&m, RomanLang::Zh), PackState::Installed);
+        assert!(!m.dir.join("zh.bak").exists());
+        assert!(!m.dir.join("zh.tmp").exists());
+        for name in ["zh.bad", "zh.bad-0"] {
+            assert_eq!(std::fs::read_to_string(m.dir.join(name).join("older")).unwrap(), "older quarantine");
+        }
+        m.remove(RomanLang::Zh).unwrap();
+        assert!(leftovers(&m.dir).is_empty());
+    }
+
+    #[tokio::test]
+    async fn recovery_keeps_newer_quarantine_until_install_or_remove() {
+        for reinstall in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = installed_manager(d.path().join("packs")).await;
+            let metadata = std::fs::read(m.dir.join("zh/pack.json")).unwrap();
+            m.unload(RomanLang::Zh);
+            std::fs::rename(m.dir.join("zh"), m.dir.join("zh.bak")).unwrap();
+            std::fs::create_dir(m.dir.join("zh")).unwrap();
+            // Newer data is readable, but incomplete metadata forces recovery of the backup.
+            std::fs::write(m.dir.join("zh/pinyin.txt"), "U+4E2D: newer\n").unwrap();
+            assert!(m.recover(RomanLang::Zh));
+            assert_eq!(std::fs::read(m.dir.join("zh/pack.json")).unwrap(), metadata);
+            assert_eq!(m.roman.romanize(&["\u{4e2d}"]).lines, vec![Some("zh\u{014d}ng".into())]);
+            let quarantines: Vec<_> = std::fs::read_dir(&m.dir).unwrap().map(|e| e.unwrap().path())
+                .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("zh.bad")).collect();
+            assert_eq!(quarantines.len(), 1, "recovery must retain the displaced newer pack");
+            assert!(m.recover(RomanLang::Zh));
+            assert_eq!(std::fs::read_to_string(quarantines[0].join("pinyin.txt")).unwrap(), "U+4E2D: newer\n");
+            if reinstall {
+                let body = make_zip(&[("pinyin.txt", FIX.as_bytes())]);
+                let server = serve(body.clone(), 0).await;
+                m.specs = vec![spec(&server, &body)];
+                m.install(RomanLang::Zh, |_| {}).await.unwrap();
+                assert_eq!(state(&m, RomanLang::Zh), PackState::Installed);
+                assert_eq!(m.roman.romanize(&["\u{4e2d}"]).lines, vec![Some("zh\u{014d}ng".into())]);
+            } else {
+                m.remove(RomanLang::Zh).unwrap();
+            }
+            assert!(leftovers(&m.dir).is_empty());
+        }
     }
 
     #[cfg(windows)]
@@ -620,7 +734,8 @@ mod tests {
         assert_eq!(replacement.unwrap(), b"invalid", "failed rename must not partially delete final");
         assert_eq!(backup.unwrap(), metadata);
         m.recover(RomanLang::Zh);
-        assert_old_pack(&m, &metadata);
+        assert_old_pack_data(&m, &metadata);
+        assert_eq!(leftovers(&m.dir).len(), 1, "recovery retains the displaced replacement");
     }
 
     #[cfg(windows)]
@@ -636,14 +751,14 @@ mod tests {
         m.specs = vec![spec(&server, &body)];
         m.hooks.rename = |from, to| {
             std::fs::rename(from, to)?;
-            if to.extension().is_some_and(|e| e == "bad") {
+            if to.extension().is_some_and(|e| e.to_string_lossy().starts_with("bad")) {
                 *HELD.lock().unwrap() = Some(std::fs::OpenOptions::new().read(true).share_mode(1)
                     .open(to.join("pinyin.txt"))?);
             }
             Ok(())
         };
         let result = m.install(RomanLang::Zh, |_| {}).await;
-        let bad_remains = m.dir.join("zh.bad/pinyin.txt").exists();
+        let bad_remains = leftovers(&m.dir).iter().any(|name| name.starts_with("zh.bad") && m.dir.join(name).join("pinyin.txt").exists());
         let loaded = m.roman.romanize(&["\u{4e2d}"]).lines;
         let listed = state(&m, RomanLang::Zh);
         drop(HELD.lock().unwrap().take());
@@ -652,7 +767,9 @@ mod tests {
         assert_eq!(loaded, vec![Some("zh\u{014d}ng".into())]);
         assert_eq!(listed, PackState::Installed);
         m.recover(RomanLang::Zh);
-        assert_old_pack(&m, &metadata);
+        assert_old_pack_data(&m, &metadata);
+        m.remove(RomanLang::Zh).unwrap();
+        assert!(leftovers(&m.dir).is_empty());
     }
 
     #[tokio::test]
@@ -674,7 +791,8 @@ mod tests {
                 } else {
                     m.recover(RomanLang::Zh);
                 }
-                assert_old_pack(&m, &metadata);
+                assert_old_pack_data(&m, &metadata);
+                assert_eq!(leftovers(&m.dir).len(), 1, "recovery retains the displaced replacement");
             }
         }
     }
@@ -756,14 +874,15 @@ mod tests {
         assert_eq!(backup.unwrap(), metadata);
         assert!(!m.roman.has(RomanLang::Zh));
         assert!(m.recover(RomanLang::Zh));
-        assert_old_pack(&m, &metadata);
+        assert_old_pack_data(&m, &metadata);
+        assert_eq!(leftovers(&m.dir).len(), 1, "recovery retains the displaced directory");
     }
 
     #[tokio::test]
     async fn remove_cleans_backup_and_bad_without_startup_resurrection() {
         let d = tempfile::tempdir().unwrap();
         let m = installed_manager(d.path().join("packs")).await;
-        for suffix in ["bak", "bad"] {
+        for suffix in ["bak", "bad", "bad-0", "bad-older"] {
             let dir = m.dir.join(format!("zh.{suffix}"));
             std::fs::create_dir(&dir).unwrap();
             for file in ["pack.json", "pinyin.txt"] {
@@ -781,7 +900,7 @@ mod tests {
     #[tokio::test]
     async fn remove_reports_locked_leftovers_before_removing_installed_pack() {
         use std::os::windows::fs::OpenOptionsExt;
-        for suffix in ["bak", "bad"] {
+        for suffix in ["bak", "bad", "bad-locked"] {
             let d = tempfile::tempdir().unwrap();
             let m = installed_manager(d.path().join("packs")).await;
             let metadata = std::fs::read(m.dir.join("zh/pack.json")).unwrap();
@@ -793,7 +912,9 @@ mod tests {
             drop(held);
             assert!(matches!(result, Err(PackError::Io(_))), "{suffix}: {result:?}");
             m.recover(RomanLang::Zh);
-            assert_old_pack(&m, &metadata);
+            assert_old_pack_data(&m, &metadata);
+            m.remove(RomanLang::Zh).unwrap();
+            assert!(leftovers(&m.dir).is_empty());
         }
     }
 
@@ -870,6 +991,11 @@ mod tests {
     async fn normal_update_replaces_pack_and_cleans_backup() {
         let d = tempfile::tempdir().unwrap();
         let mut m = installed_manager(d.path().join("packs")).await;
+        for name in ["zh.bad", "zh.bad-0", "zh.bad-older"] {
+            std::fs::create_dir(m.dir.join(name)).unwrap();
+            std::fs::write(m.dir.join(name).join("old"), "quarantined").unwrap();
+        }
+        std::fs::write(m.dir.join("zh.bad-file"), "quarantined").unwrap();
         let body = make_zip(&[("pinyin.txt", b"U+4E2D: new\n")]);
         let server = serve(body.clone(), 0).await;
         let mut update = spec(&server, &body);
