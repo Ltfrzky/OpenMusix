@@ -575,15 +575,14 @@ Planned 2026-11-30 from a review of similar projects (obs-spotify-lyrics, LyricD
 
 ## Sprint 9
 
-Audit of `feat/improvement-loop-4` @ `bd164d2` (2026-11-30), after Sprints 1–8 planning. Two read-only bug sweeps (backend and panel) produced 11 candidates; each was re-read against the code and only three survived (the rest need an IPC reply to be reordered or delayed past a human action, or a microsecond window, or lose nothing observable; see the verdict notes below). Every item is covered by `cargo test` or Vitest and needs no real player, OBS or network. B-21 and B-22 both edit `panel/SpotifySetup.svelte` and its test file, so run B-21 first and B-22 after it; I-18 touches only `roman/packs.rs` and can run at any point, but it is **RISKY** and gets the extra review pass, so it goes last. Not planned, with reasons: stale-cache overwrite after Reload (`lyrics/mod.rs:65`; both lookups ask LRCLIB seconds apart and store the same data), `artist|title` key collision on a `|` in a name (`normalize.rs:129`; needs two tracks whose swapped halves match), pack remove/install race (`roman/packs.rs:377`; the `remove` window is microseconds), stale romanization publish (`app.rs:64`; romanize runs in ms and the later refresh starts after the earlier one), Forget reply overwriting a newer hide (`panel/App.svelte:170`; needs a hide within the IPC latency of the Forget), and the two panel read-ordering races in `RomanizationSection.svelte` and `SpotifySetup.svelte` `refresh()` (need Tauri to deliver a reply after a later event).
+Audit of `feat/improvement-loop-4` @ `bd164d2` (2026-11-30), after Sprints 1–8 planning. Two read-only bug sweeps (backend and panel) produced 11 candidates; each was re-read against the code and only three survived (the rest need an IPC reply to be reordered or delayed past a human action, or a microsecond window, or lose nothing observable; see the verdict notes below). Every item is covered by `cargo test` or Vitest and needs no real player, OBS or network. B-21 and B-22 (both done in 14a308f; I-18 was not done and moved to Sprint 10) both edit `panel/SpotifySetup.svelte` and its test file, so run B-21 first and B-22 after it; I-18 touches only `roman/packs.rs` and can run at any point, but it is **RISKY** and gets the extra review pass, so it goes last. Not planned, with reasons: stale-cache overwrite after Reload (`lyrics/mod.rs:65`; both lookups ask LRCLIB seconds apart and store the same data), `artist|title` key collision on a `|` in a name (`normalize.rs:129`; needs two tracks whose swapped halves match), pack remove/install race (`roman/packs.rs:377`; the `remove` window is microseconds), stale romanization publish (`app.rs:64`; romanize runs in ms and the later refresh starts after the earlier one), Forget reply overwriting a newer hide (`panel/App.svelte:170`; needs a hide within the IPC latency of the Forget), and the two panel read-ordering races in `RomanizationSection.svelte` and `SpotifySetup.svelte` `refresh()` (need Tauri to deliver a reply after a later event).
 
 | ID | Title | Type | Pri | Effort | Risk | Files |
 |----|-------|------|-----|--------|------|-------|
 | B-21 | Pressing Connect twice opens two Spotify logins and invalidates the first | Bug | P2 | S | | `panel/SpotifySetup.svelte`, `panel/SpotifySetup.test.ts` |
 | B-22 | Changing an unrelated setting erases an unapplied port or Client ID | Bug | P2 | S | | `panel/SettingsView.svelte`, `panel/SpotifySetup.svelte`, `panel/SettingsView.test.ts`, `panel/SpotifySetup.test.ts` |
-| I-18 | Pack install: honour Cancel until the swap, and keep the old pack if the swap fails | Improvement | P2 | M | RISKY | `roman/packs.rs` |
 
-### B-21 · Sprint 9 · Pressing Connect twice opens two Spotify logins and invalidates the first
+### B-21 · Done · Sprint 9 · Pressing Connect twice opens two Spotify logins and invalidates the first
 - **Type:** Bug · **Priority:** P2 · **Effort:** S · **Risk:** not risky (panel state only; no backend change)
 - **Files:** `src/panel/SpotifySetup.svelte`, `src/panel/SpotifySetup.test.ts`
 - **Rationale:** `connect()` guards on `waiting` (`src/panel/SpotifySetup.svelte:47`), but `waiting` becomes true only after `await api.spotifyConnect()` returns (`:61-63`), and when the typed Client ID differs from the saved one an `await onSave(...)` comes first (`:55-59`). A double-click, or a held Enter key in the input (`:126`), therefore starts several calls. Each `spotify_connect` calls `SpotifyAuth::begin`, which overwrites the single pending login (`src-tauri/src/spotify_auth.rs:141-145`), and then opens a browser tab (`src-tauri/src/commands.rs:722-724`). The user ends up with two or more tabs; approving the first one fails with a state mismatch, and only the last tab can complete. The `connectAttempt` check (`:57`, `:62`) hides the earlier calls' results but does not stop them from running.
@@ -594,7 +593,7 @@ Audit of `feat/improvement-loop-4` @ `bd164d2` (2026-11-30), after Sprints 1–8
   - Vitest: after `spotifyConnect` rejects, the error shows and Connect works again (a second click makes a new call); an invalid Client ID shows its message and leaves Connect usable.
   - Existing `SpotifySetup` tests (waiting, timeout, cancel, status event) pass.
 
-### B-22 · Sprint 9 · Changing an unrelated setting erases an unapplied port or Client ID
+### B-22 · Done · Sprint 9 · Changing an unrelated setting erases an unapplied port or Client ID
 - **Type:** Bug · **Priority:** P2 · **Effort:** S · **Risk:** not risky (panel input drafts only)
 - **Files:** `src/panel/SettingsView.svelte`, `src/panel/SpotifySetup.svelte`, `src/panel/SettingsView.test.ts`, `src/panel/SpotifySetup.test.ts`
 - **Rationale:** `$effect(() => { portDraft = settings.port; })` (`src/panel/SettingsView.svelte:41-43`) and `$effect(() => { clientId = settings.spotifyClientId ?? ""; })` (`src/panel/SpotifySetup.svelte:27-29`) read through the `settings` prop. `App.svelte` replaces the whole object on every edit and every save reply (`settings = { ...settings, ...patch }`, `src/panel/App.svelte:81`; `accept()`, `:89`), so both effects re-run on any change, such as ticking "Start at login" or a layout toggle, and reset the draft to the saved value. A user who has typed a new port but not pressed Apply, or pasted a Client ID before ticking another box, loses the text with no message.
@@ -604,7 +603,60 @@ Audit of `feat/improvement-loop-4` @ `bd164d2` (2026-11-30), after Sprints 1–8
   - Vitest (`SpotifySetup`): type a Client ID, rerender with a new `settings` object changing only `port` or another field, and the input keeps the text; rerender with a new `spotifyClientId` and the input follows it.
   - Existing port-apply, port-rollback, Connect and `focusPort` tests pass unchanged.
 
-### I-18 · Sprint 9 · Pack install: honour Cancel until the swap, and keep the old pack if the swap fails — **RISKY** (data on disk, Windows file locks, install races)
+## Sprint 10
+
+Bug sweep of `feat/improvement-loop-5` @ `fda19de` (2026-12-04). Two read-only sweeps (backend 7 candidates, frontend 4) were re-read against the code; five items survive, counting I-18 carried over from Sprint 9 (B-21 and B-22 were verified fixed and are marked Done above). Every item is covered by `cargo test` or Vitest and needs no real player, OBS or network. **RISKY** items (B-24, I-18) need the extra review pass. Not planned, with reasons: unreadable `settings.json` via `chmod 000` on Linux (only the Windows lock case is kept, in B-24), `file:///dev/zero` or FIFO artwork from an MPRIS player (`playback/linux.rs:48`; needs a hostile local player), unbounded `/ws` connections and stalled sends (`server.rs:228`; the endpoint is loopback and a local process that abuses it can already do worse), truncated export names colliding (`lyrics/export.rs:38`; needs two titles of more than 100 identical bytes), Linux sample timestamp skewed by slow HTTP artwork (`playback/linux.rs:93`; secondary platform, only on a track change with a multi-second artwork host), pack download without a size cap (`roman/packs.rs:312`; the SHA-256 check already rejects a wrong body and the URL is pinned), and the Widget header clipped with 3 lines plus romanization (`WidgetView.svelte:74`; medium confidence, depends on browser layout and cannot be asserted in Vitest).
+
+**Same files (run in order):** B-23 then I-19 (`panel/StyleEditor.svelte` and its test). All other items are independent. **Suggested lanes**, none sharing a file: Lane A: B-23, then I-19. Lane B: B-24 (`settings.rs`). Lane C: I-18 (`roman/packs.rs`), then B-25 (`scripts/`, `vitest.config.ts`).
+
+| ID | Title | Type | Pri | Effort | Risk | Files |
+|----|-------|------|-----|--------|------|-------|
+| B-23 | "Show album art" does nothing in the Focus editor | Bug | P2 | S | | `panel/StyleEditor.svelte`, `panel/StyleEditor.test.ts` |
+| I-19 | Selected Look options and style tabs are not exposed to keyboard and screen readers | Improvement | P2 | S | | `panel/StyleEditor.svelte`, `panel/StyleEditor.test.ts` |
+| B-24 | A settings file that fails to read is overwritten with defaults without a backup | Bug | P1 | S | RISKY | `settings.rs` |
+| B-25 | Version tooling fails on CRLF checkouts and can leave a partial bump | Bug | P2 | S | | `scripts/version.mjs`, `scripts/versionLib.mjs` (new), `scripts/versionLib.test.mjs` (new), `vitest.config.ts` |
+| I-18 | Pack install: honour Cancel until the swap, and keep the old pack if the swap fails | Improvement | P2 | M | RISKY | `roman/packs.rs` |
+
+### B-23 · Sprint 10 · "Show album art" does nothing in the Focus editor
+- **Type:** Bug · **Priority:** P2 · **Effort:** S · **Risk:** not risky (panel only)
+- **Files:** `src/panel/StyleEditor.svelte`, `src/panel/StyleEditor.test.ts`
+- **Rationale:** The "Show album art" switch (`src/panel/StyleEditor.svelte:137-140`) is shown for both layouts, but only `WidgetView.svelte:37` reads `style.showArt`; `FocusView.svelte` never renders artwork. A streamer on Focus ticks the box, it saves, and nothing changes in the preview or the overlay.
+- **Proposed change:** Render the switch only when `mode === "widget"`. Do not remove the setting, and keep the value when the user switches tabs. Rendering art in Focus is a separate feature.
+- **Acceptance criteria:**
+  - Vitest: with `mode="focus"` the "Show album art" control is absent; with `mode="widget"` it is present and toggling it calls `onChange` with `showArt`.
+  - Existing StyleEditor tests pass.
+
+### I-19 · Sprint 10 · Selected Look options and style tabs are not exposed to keyboard and screen readers
+- **Type:** Improvement · **Priority:** P2 · **Effort:** S · **Risk:** not risky (markup and key handling in the panel)
+- **Files:** `src/panel/StyleEditor.svelte`, `src/panel/StyleEditor.test.ts`
+- **Rationale:** Text effect, Align and Background buttons (`src/panel/StyleEditor.svelte:104`, `:113`, `:122`) mark the selection only with the CSS class `active`, so a screen reader cannot tell which is chosen. The Focus/Widget editing tabs (`:46-50`) have `role="tab"` but are each a tab stop, with no arrow-key movement, unlike `ModeToggle.svelte` (I-15).
+- **Proposed change:** Give each of the three groups `role="group"` with an `aria-label` and set `aria-pressed` on every option. For the tabs, add roving `tabindex` (selected tab 0, other -1) and ArrowLeft/ArrowRight (and Home/End) handling that calls `onModeChange` and moves focus, copying `ModeToggle`.
+- **Acceptance criteria:**
+  - Vitest: for each group exactly one button has `aria-pressed="true"` and it follows the current style value; clicking another moves it.
+  - Vitest: ArrowRight on the Focus tab calls `onModeChange("widget")`, ArrowLeft from Widget calls `onModeChange("focus")`; only the selected tab has `tabindex="0"`.
+  - Existing StyleEditor tests pass.
+
+### B-24 · Sprint 10 · A settings file that fails to read is overwritten with defaults without a backup — **RISKY** (settings data loss)
+- **Type:** Bug · **Priority:** P1 · **Effort:** S · **Risk:** RISKY: touches the start-up path that decides whether user data is rewritten
+- **Files:** `src-tauri/src/settings.rs`
+- **Rationale:** `SettingsStore::load` (`src-tauri/src/settings.rs:368-386`) treats any read error as "no file": `std::fs::read(&path).ok()` makes `rewrite` true, the match falls to `Err(_) => Settings::default()`, and the store then writes defaults over the file (`:392-396`) with no `.bak`. A brief sharing violation (an antivirus scan or a sync client holding `settings.json` on Windows) or a permission error at launch therefore wipes every saved setting, including per-song offsets and hidden songs. Only "not found" should mean defaults.
+- **Proposed change:** Read the file once. On `NotFound`, use defaults and write as today. On any other error, retry up to 3 times with a short sleep, and if it still fails keep defaults in memory, log a warning, set `rewrite = false`, and mark the store so the first later `update` first copies the existing file to `settings.json.bak` (best effort) before replacing it. Do not change salvage or migration of readable files.
+- **Acceptance criteria:**
+  - Cargo test (temp dir): path that is a directory (read fails with a non-`NotFound` error) loads defaults, and no file or directory is replaced by `load` itself.
+  - Cargo test: a missing file still loads defaults and creates the file; a valid file and a corrupt file (existing salvage and `.bak` tests) behave as before.
+  - Cargo test: after a failed read, the first `update` produces `settings.json.bak` where a readable original exists, or succeeds without error when none can be copied.
+
+### B-25 · Sprint 10 · Version tooling fails on CRLF checkouts and can leave a partial bump
+- **Type:** Bug · **Priority:** P2 · **Effort:** S · **Risk:** not risky (release script only)
+- **Files:** `scripts/version.mjs`, `scripts/versionLib.mjs` (new), `scripts/versionLib.test.mjs` (new), `vitest.config.ts`
+- **Rationale:** The Cargo.lock pattern is `name = "openmusix"\nversion = "` (`scripts/version.mjs:24`), so a Windows checkout with `core.autocrlf=true` finds zero matches and `version:check` fails. `set` writes each file as it goes (`:34-39`, `:53`), so a failure on a late file (this one is last) leaves the earlier files bumped and the tree dirty.
+- **Proposed change:** Match `\r?\n` in the Cargo.lock and Cargo.toml patterns and preserve the file's own line ending when replacing. Make `set` compute every replacement first and write only if all succeed. Move the location list and the pure helpers (`versionsOf`, `setVersion` on strings) into `scripts/versionLib.mjs` so they can be tested; add `scripts/**/*.test.mjs` to the Vitest `include`.
+- **Acceptance criteria:**
+  - Test: LF and CRLF Cargo.lock text each yield one version match and replace it, keeping the line endings.
+  - Test: when one location has no match, `set` throws and none of the other inputs is changed (no write callback runs).
+  - `npm run version:check` and `npm test` still pass.
+
+### I-18 · Sprint 10 · Pack install: honour Cancel until the swap, and keep the old pack if the swap fails — **RISKY** (data on disk, Windows file locks, install races)
 - **Type:** Improvement · **Priority:** P2 · **Effort:** M · **Risk:** RISKY: changes the order of file operations when a pack is replaced; a mistake could leave a pack half-installed or leak `.bak` folders, and the behaviour differs on Windows (memory-mapped Japanese data, AV scanners)
 - **Files:** `src-tauri/src/roman/packs.rs`
 - **Rationale:** Two gaps in `install_inner`. (1) Cancel is checked only before the checksum (`src-tauri/src/roman/packs.rs:326`). Extraction (`:334-336`) and the swap that follow never look at it, so pressing Cancel while a downloaded pack is being unzipped sets the flag (`cancel`, `:361-365`) and then the install replaces the pack, reports 100% and returns `Ok`. (2) The swap removes the installed directory before moving the new one in (`:341-346`). If `rename_with_retry` then fails (the retry exists because Windows scanners hold fresh files), `recover()` finds no pack metadata and reports "not installed": the previously working pack is gone, and the `finally` cleanup deletes the staged replacement (`:281`). An update that fails therefore turns a working pack into no pack, and the user has to download it again.
