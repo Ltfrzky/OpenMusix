@@ -686,7 +686,7 @@ Bug sweep of `main` @ `b204911` (2026-12-04). Two read-only Codex sweeps (lyrics
 | B-28 | Decomposed (NFD) Korean gets no romanization | Bug | P3 | S | | `roman/ko.rs`, `roman/mod.rs` |
 | B-29 | Chinese text with `・` asks for the Japanese pack | Bug | P3 | S | | `roman/mod.rs`, `roman/script.rs` |
 
-### B-26 · Sprint 11 · Windows permanently misses artwork that arrives after track metadata — **RISKY** (cross-platform playback code)
+### B-26 · Done · Sprint 11 · Windows permanently misses artwork that arrives after track metadata — **RISKY** (cross-platform playback code)
 - **Type:** Bug · **Priority:** P2 · **Effort:** S · **Risk:** RISKY: touches playback sync on Windows; a mistake could re-read the thumbnail on every poll or event
 - **Files:** `src-tauri/src/playback/windows.rs`
 - **Rationale:** In `read` (`src-tauri/src/playback/windows.rs:123-126`) `last_track_id` is updated before the thumbnail is read. If the first GSMTC reading of a track has no thumbnail (or `read_thumbnail` fails transiently) and a later reading of the same track has art, `read_thumbnail` is never called again, so artwork stays blank for the whole song unless Spotify refinement supplies it.
@@ -696,7 +696,7 @@ Bug sweep of `main` @ `b204911` (2026-12-04). Two read-only Codex sweeps (lyrics
   - Cargo test: a track change always asks for a read and resets the count; after the maximum number of tries without art the helper stops asking.
   - Existing playback tests pass.
 
-### B-27 · Sprint 11 · Exporting and reloading lyrics drops literal bracketed text
+### B-27 · Done · Sprint 11 · Exporting and reloading lyrics drops literal bracketed text
 - **Type:** Bug · **Priority:** P2 · **Effort:** S · **Risk:** not risky (pure string formatting)
 - **Files:** `src-tauri/src/lyrics/export.rs`
 - **Rationale:** `format_lrc` (`src-tauri/src/lyrics/export.rs:9-11`) writes `[mm:ss.xx]` immediately followed by the text, while `parse_lrc` (`src-tauri/src/lrc.rs:49-60`) consumes every leading `[...]` group as a tag. A line such as `[00:12.00] [Chorus]` or `[00:01.00] [hello] world` parses to `[Chorus]` / `[hello] world`, exports as `[00:12.00][Chorus]`, and reparses as an empty line / `world`. `[Chorus]`-style labels are common.
@@ -706,7 +706,7 @@ Bug sweep of `main` @ `b204911` (2026-12-04). Two read-only Codex sweeps (lyrics
   - Cargo test: a line not starting with `[` exports with no extra space.
   - Existing export tests pass.
 
-### B-28 · Sprint 11 · Decomposed (NFD) Korean gets no romanization
+### B-28 · Done · Sprint 11 · Decomposed (NFD) Korean gets no romanization
 - **Type:** Bug · **Priority:** P3 · **Effort:** S · **Risk:** not risky (text conversion only)
 - **Files:** `src-tauri/src/roman/ko.rs`, `src-tauri/src/roman/mod.rs`
 - **Rationale:** `decompose` (`src-tauri/src/roman/ko.rs:19-20`) accepts only precomposed syllables U+AC00..U+D7A3, while `script.rs:15` classifies conjoining jamo U+1100..U+11FF as Hangul and `roman/mod.rs:96` then filters the unchanged output to `None`. `"\u{1109}\u{1161}\u{1105}\u{1161}\u{11bc}"` (NFD of 사랑) therefore gets no romanization instead of `sarang`. NFD text comes from macOS filenames and tags and from some lyric sources. `unicode-normalization = "0.1"` is already a dependency.
@@ -716,7 +716,7 @@ Bug sweep of `main` @ `b204911` (2026-12-04). Two read-only Codex sweeps (lyrics
   - Cargo test: bare compatibility jamo such as `ㅋㅋㅋ` still produce no romanization.
   - Existing `ko` and `roman` tests pass.
 
-### B-29 · Sprint 11 · Chinese text with `・` asks for the Japanese pack
+### B-29 · Done · Sprint 11 · Chinese text with `・` asks for the Japanese pack
 - **Type:** Bug · **Priority:** P3 · **Effort:** S · **Risk:** not risky (script classification)
 - **Files:** `src-tauri/src/roman/mod.rs`, `src-tauri/src/roman/script.rs`
 - **Rationale:** `script.rs:14` puts U+30FB `・` and U+30FC `ー` in the Kana range. `song_has_kana` (`script.rs:45-47`) already excludes them from Japanese detection, but in `roman/mod.rs:97-104` a standalone `・` run is still `Script::Kana`, so with no Japanese pack `Romanizer::romanize(&["中国・台湾"])` reports `missing` = [Zh, Ja] and the panel offers an unneeded Japanese pack.
