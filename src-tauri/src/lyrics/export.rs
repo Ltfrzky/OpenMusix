@@ -7,6 +7,10 @@ pub fn format_lrc(lines: &[LyricLine]) -> String {
     let mut out = String::new();
     for line in lines {
         write!(out, "[{}]", stamp(line.time_ms)).unwrap();
+        let text = line.words.first().map_or(line.text.as_str(), |word| word.text.as_str());
+        if text.starts_with('[') {
+            out.push(' ');
+        }
         if line.words.is_empty() {
             out.push_str(&line.text);
         } else {
@@ -69,6 +73,26 @@ mod tests {
         let text = format_lrc(&lines);
         assert_eq!(text, "[00:00.00]start\n[00:01.234]precise\n[10:12.34]\n");
         assert_eq!(parse_lrc(&text), lines);
+    }
+
+    #[test] fn bracketed_text_round_trips() {
+        let source = "[00:01.00] [hello] world\n[00:12.00] [Chorus]\n";
+        let lines = parse_lrc(source);
+        assert_eq!(lines[0].text, "[hello] world");
+        assert_eq!(lines[1].text, "[Chorus]");
+        assert_eq!(parse_lrc(&format_lrc(&lines)), lines);
+        assert_eq!(format_lrc(&lines), source);
+    }
+
+    #[test] fn bracketed_first_word_round_trips() {
+        let source = "[00:01.00] <00:01.00>[hello] <00:01.50>world\n[00:12.00] <00:12.00>[Chorus]\n";
+        let lines = parse_lrc(source);
+        assert_eq!(lines[0].text, "[hello] world");
+        assert_eq!(lines[1].text, "[Chorus]");
+        assert!(!lines[0].words.is_empty());
+        assert!(!lines[1].words.is_empty());
+        assert_eq!(parse_lrc(&format_lrc(&lines)), lines);
+        assert_eq!(format_lrc(&lines), source);
     }
 
     #[test] fn failed_write_removes_partial_file_and_allows_retry() {
