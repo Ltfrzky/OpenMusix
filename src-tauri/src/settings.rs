@@ -444,7 +444,11 @@ impl SettingsStore {
         if self.backup_before_update.load(Ordering::Relaxed) {
             let mut bak = self.path.clone().into_os_string();
             bak.push(".bak");
-            let _ = std::fs::copy(&self.path, PathBuf::from(bak));
+            if let Err(e) = std::fs::copy(&self.path, PathBuf::from(bak))
+                && e.kind() != std::io::ErrorKind::NotFound {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e);
+                }
         }
         std::fs::rename(&tmp, &self.path)?;
         self.backup_before_update.store(false, Ordering::Relaxed);
@@ -456,6 +460,30 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn failed_deferred_backup_preserves_original_and_allows_retry() {
+        let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
+        std::fs::create_dir(&p).unwrap();
+        let store = SettingsStore::load(p.clone());
+        let current = store.get();
+        std::fs::remove_dir(&p).unwrap();
+        let original = br#"{"port":9000,"hiddenTracks":["artist|song"]}"#;
+        std::fs::write(&p, original).unwrap();
+        let backup = p.with_extension("json.bak");
+        std::fs::create_dir(&backup).unwrap();
+
+        assert!(store.update(|s| s.port = 8000).is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), original);
+        assert_eq!(store.get(), current);
+        assert!(!p.with_extension("json.tmp").exists());
+
+        std::fs::remove_dir(&backup).unwrap();
+        let saved = store.update(|s| s.port = 8000).unwrap();
+        assert_eq!(std::fs::read(&backup).unwrap(), original);
+        assert_eq!(saved, Settings { port: 8000, ..current });
+        assert_eq!(store.get(), saved);
+        assert_eq!(serde_json::from_slice::<Settings>(&std::fs::read(&p).unwrap()).unwrap(), saved);
+    }
+
     #[test] fn update_after_failed_read_uses_current_settings() {
         let d = tempfile::tempdir().unwrap(); let p = d.path().join("settings.json");
         std::fs::create_dir(&p).unwrap();
