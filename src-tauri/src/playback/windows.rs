@@ -1,8 +1,9 @@
 //! Windows media session (GSMTC) source. Event-driven: re-reads only when Windows says something changed.
 use super::system::{art_from_bytes, now_unix_ms, pick_session, wait_for_wake, SessionInfo, Wake, RESCAN_INTERVAL};
-use super::{PlaybackEvent, SourceSnapshot};
+use super::{next_thumbnail_attempt, PlaybackEvent, SourceSnapshot};
 use crate::hub::{Art, Hub};
 use crate::model::Track;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +45,7 @@ mod imp {
     struct Subscribed {
         session: Session,
         tokens: [i64; 3],
+        props_changed: Arc<AtomicBool>,
     }
 
     impl Subscribed {
@@ -55,13 +57,16 @@ mod imp {
     }
 
     fn subscribe(session: &Session, poke: &std_mpsc::Sender<()>) -> windows::core::Result<Subscribed> {
+        // A new session may have art even when its track identity is unchanged.
+        let props_changed = Arc::new(AtomicBool::new(true));
+        let changed = props_changed.clone();
         let p1 = poke.clone();
         let p2 = poke.clone();
         let p3 = poke.clone();
-        let t1 = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| { let _ = p1.send(()); Ok(()) }))?;
+        let t1 = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| { changed.store(true, Ordering::Release); let _ = p1.send(()); Ok(()) }))?;
         let t2 = session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| { let _ = p2.send(()); Ok(()) }))?;
         let t3 = session.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| { let _ = p3.send(()); Ok(()) }))?;
-        Ok(Subscribed { session: session.clone(), tokens: [t1, t2, t3] })
+        Ok(Subscribed { session: session.clone(), tokens: [t1, t2, t3], props_changed })
     }
 
     fn sessions(m: &Manager) -> windows::core::Result<Vec<Session>> {
@@ -101,8 +106,8 @@ mod imp {
         art_from_bytes(bytes, &mime)
     }
 
-    /// Returns the snapshot plus the art (only re-read when the track identity changed).
-    fn read(s: &Session, last_track_id: &mut String, hub: &Hub) -> windows::core::Result<Option<SourceSnapshot>> {
+    /// Returns the snapshot, retrying missing art on property changes or bounded blind reads.
+    fn read(s: &Session, last_track_id: &mut String, thumbnail_tries: &mut u8, props_changed: bool, hub: &Hub) -> windows::core::Result<Option<SourceSnapshot>> {
         let props = s.TryGetMediaPropertiesAsync()?.get()?;
         let title = props.Title()?.to_string();
         if title.trim().is_empty() {
@@ -120,8 +125,10 @@ mod imp {
         let is_playing = info(s).is_playing;
 
         let track_id = format!("{title}\u{1f}{artist}\u{1f}{}", album.clone().unwrap_or_default());
-        if *last_track_id != track_id {
-            *last_track_id = track_id;
+        let track_changed = *last_track_id != track_id;
+        *last_track_id = track_id;
+        if let Some(attempt) = next_thumbnail_attempt(track_changed, hub.current_art_key().is_some(), props_changed, *thumbnail_tries) {
+            *thumbnail_tries = attempt;
             hub.set_art(read_thumbnail(&props));
         }
         let art_url = hub.current_art_key().map(|k| format!("/art/{k}"));
@@ -146,6 +153,7 @@ mod imp {
 
         let mut subscribed: Option<Subscribed> = None;
         let mut last_track_id = String::new();
+        let mut thumbnail_tries = 0;
         let mut last_sent: Option<Option<SourceSnapshot>> = None;
         let _ = poke.send(());
         loop {
@@ -175,8 +183,11 @@ mod imp {
                     subscribed = subscribe(s, &poke).ok();
                 }
             }
+            // Consume only the current subscription's flag; old-session callbacks
+            // retain their own flag and cannot trigger reads for the new session.
+            let props_changed = subscribed.as_ref().is_some_and(|s| s.props_changed.swap(false, Ordering::AcqRel));
             let snap = match &chosen {
-                Some(s) => read(s, &mut last_track_id, &hub).unwrap_or_else(|e| {
+                Some(s) => read(s, &mut last_track_id, &mut thumbnail_tries, props_changed, &hub).unwrap_or_else(|e| {
                     tracing::warn!("GSMTC read failed: {e:?}");
                     None
                 }),

@@ -1,5 +1,7 @@
 //! Hangul to Revised Romanization, with linking and nasalization only.
 
+use unicode_normalization::UnicodeNormalization;
+
 const INITIAL: [&str; 19] = ["g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"];
 const MEDIAL: [&str; 21] = [
     "a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i",
@@ -36,7 +38,7 @@ fn nasal(fin: usize) -> Option<&'static str> {
 }
 
 pub fn romanize(run: &str) -> String {
-    let chars: Vec<char> = run.chars().collect();
+    let chars: Vec<char> = run.nfc().collect();
     let mut out = String::new();
     // Initial carried over from the previous syllable's linked final.
     let mut carried: Option<&str> = None;
@@ -67,6 +69,12 @@ pub fn romanize(run: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn ko_decomposed_matches_composed() {
+        assert_eq!(romanize("\u{c0ac}\u{b791}"), "sarang");
+        assert_eq!(romanize("\u{1109}\u{1161}\u{1105}\u{1161}\u{11bc}"), "sarang");
+    }
+    #[test] fn ko_keeps_bare_jamo() { assert_eq!(romanize("\u{314b}\u{314b}\u{314b}"), "\u{314b}\u{314b}\u{314b}"); }
     #[test] fn ko_basic() { assert_eq!(romanize("안녕하세요"), "annyeonghaseyo"); assert_eq!(romanize("사랑해"), "saranghae"); }
     #[test] fn ko_linking() { assert_eq!(romanize("한국어"), "hangugeo"); }
     #[test] fn ko_nasalization() { assert_eq!(romanize("감사합니다"), "gamsahamnida"); }

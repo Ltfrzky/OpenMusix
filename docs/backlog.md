@@ -672,3 +672,56 @@ Bug sweep of `feat/improvement-loop-5` @ `fda19de` (2026-12-04). Two read-only s
 - Run `npm test` and `cargo test --manifest-path src-tauri/Cargo.toml`. `server::tests::overlay_served` needs `npm run build` first.
 - B-1 and B-2 should ship together: each is needed for the TikTok port-80 path to work.
 - Checked and found sound (no action): generation-guarded lyrics publishing (`app.rs:141-162`), cache duration guard (`lyrics/cache.rs:54-59`), settings patch merging (`commands.rs:30-50`), WebSocket origin/host guards (`server.rs:66-88`), and the plain-lyrics ↔ romanization line alignment (Rust `str::lines` vs JS `/\r?\n/`).
+
+## Sprint 11
+
+Bug sweep of `main` @ `b204911` (2026-12-04). Two read-only Codex sweeps (lyrics pipeline: 3 candidates; playback and wiring: 1). All four were re-read against the code by the main session and confirmed. Every item is covered by `cargo test` and needs no real player, OBS or network. **RISKY** item: B-26 (cross-platform playback code) needs the extra review pass.
+
+**Same files (run in order):** B-28 then B-29 (`roman/mod.rs`, `roman/script.rs`). All other items are independent. **Suggested lanes**, none sharing a file: Lane A: B-26 (`playback/windows.rs`). Lane B: B-27 (`lyrics/export.rs`). Lane C: B-28, then B-29 (`roman/ko.rs`, `roman/mod.rs`, `roman/script.rs`).
+
+| ID | Title | Type | Pri | Effort | Risk | Files |
+|----|-------|------|-----|--------|------|-------|
+| B-26 | Windows permanently misses artwork that arrives after track metadata | Bug | P2 | S | RISKY | `playback/windows.rs` |
+| B-27 | Exporting and reloading lyrics drops literal bracketed text | Bug | P2 | S | | `lyrics/export.rs` |
+| B-28 | Decomposed (NFD) Korean gets no romanization | Bug | P3 | S | | `roman/ko.rs`, `roman/mod.rs` |
+| B-29 | Chinese text with `・` asks for the Japanese pack | Bug | P3 | S | | `roman/mod.rs`, `roman/script.rs` |
+
+### B-26 · Done · Sprint 11 · Windows permanently misses artwork that arrives after track metadata — **RISKY** (cross-platform playback code)
+- **Type:** Bug · **Priority:** P2 · **Effort:** S · **Risk:** RISKY: touches playback sync on Windows; a mistake could re-read the thumbnail on every poll or event
+- **Files:** `src-tauri/src/playback/windows.rs`
+- **Rationale:** In `read` (`src-tauri/src/playback/windows.rs:123-126`) `last_track_id` is updated before the thumbnail is read. If the first GSMTC reading of a track has no thumbnail (or `read_thumbnail` fails transiently) and a later reading of the same track has art, `read_thumbnail` is never called again, so artwork stays blank for the whole song unless Spotify refinement supplies it.
+- **Proposed change:** Keep retrying the thumbnail for the same track while the hub has no art, at most once per poll or event and giving up after a few tries (for example 5). Put the decision in a pure helper (for example `should_read_thumbnail(track_changed, has_art, tries)`) so it can be tested without GSMTC. Reset the try count on a track change. A track that already has art is not re-read.
+- **Acceptance criteria:**
+  - Cargo test: feeding same-track readings with no art then art, the helper asks for a read on the second reading; once art exists it does not ask again.
+  - Cargo test: a track change always asks for a read and resets the count; after the maximum number of tries without art the helper stops asking.
+  - Existing playback tests pass.
+
+### B-27 · Done · Sprint 11 · Exporting and reloading lyrics drops literal bracketed text
+- **Type:** Bug · **Priority:** P2 · **Effort:** S · **Risk:** not risky (pure string formatting)
+- **Files:** `src-tauri/src/lyrics/export.rs`
+- **Rationale:** `format_lrc` (`src-tauri/src/lyrics/export.rs:9-11`) writes `[mm:ss.xx]` immediately followed by the text, while `parse_lrc` (`src-tauri/src/lrc.rs:49-60`) consumes every leading `[...]` group as a tag. A line such as `[00:12.00] [Chorus]` or `[00:01.00] [hello] world` parses to `[Chorus]` / `[hello] world`, exports as `[00:12.00][Chorus]`, and reparses as an empty line / `world`. `[Chorus]`-style labels are common.
+- **Proposed change:** In `format_lrc`, insert a single space between the stamp and the line text when that text starts with `[`, and likewise before the first word in the words branch. Plain lines export unchanged.
+- **Acceptance criteria:**
+  - Cargo test: parse, export, parse round-trip preserves `[hello] world` and `[Chorus]` (also for a line with word timings).
+  - Cargo test: a line not starting with `[` exports with no extra space.
+  - Existing export tests pass.
+
+### B-28 · Done · Sprint 11 · Decomposed (NFD) Korean gets no romanization
+- **Type:** Bug · **Priority:** P3 · **Effort:** S · **Risk:** not risky (text conversion only)
+- **Files:** `src-tauri/src/roman/ko.rs`, `src-tauri/src/roman/mod.rs`
+- **Rationale:** `decompose` (`src-tauri/src/roman/ko.rs:19-20`) accepts only precomposed syllables U+AC00..U+D7A3, while `script.rs:15` classifies conjoining jamo U+1100..U+11FF as Hangul and `roman/mod.rs:96` then filters the unchanged output to `None`. `"\u{1109}\u{1161}\u{1105}\u{1161}\u{11bc}"` (NFD of 사랑) therefore gets no romanization instead of `sarang`. NFD text comes from macOS filenames and tags and from some lyric sources. `unicode-normalization = "0.1"` is already a dependency.
+- **Proposed change:** NFC-normalize the Hangul run before syllable decomposition, in `ko::romanize` (or at the Hangul branch in `mod.rs`). Compare the unchanged-output filter against the normalized text so bare jamo still stay unromanized.
+- **Acceptance criteria:**
+  - Cargo test: composed `사랑` and the decomposed form above give the same romanization (`sarang`), both directly and through `Romanizer::romanize`.
+  - Cargo test: bare compatibility jamo such as `ㅋㅋㅋ` still produce no romanization.
+  - Existing `ko` and `roman` tests pass.
+
+### B-29 · Done · Sprint 11 · Chinese text with `・` asks for the Japanese pack
+- **Type:** Bug · **Priority:** P3 · **Effort:** S · **Risk:** not risky (script classification)
+- **Files:** `src-tauri/src/roman/mod.rs`, `src-tauri/src/roman/script.rs`
+- **Rationale:** `script.rs:14` puts U+30FB `・` and U+30FC `ー` in the Kana range. `song_has_kana` (`script.rs:45-47`) already excludes them from Japanese detection, but in `roman/mod.rs:97-104` a standalone `・` run is still `Script::Kana`, so with no Japanese pack `Romanizer::romanize(&["中国・台湾"])` reports `missing` = [Zh, Ja] and the panel offers an unneeded Japanese pack.
+- **Proposed change:** When the song has no real kana (the `japanese` flag is false), treat runs made only of `・` / `ー` as `Script::Other`. Do this after B-28, in the same lane.
+- **Acceptance criteria:**
+  - Cargo test: `中国・台湾` with no packs reports only Zh missing.
+  - Cargo test: a Japanese line with `ー` (for example `ラーメン`) still reports Ja missing.
+  - Existing `roman` tests pass.
