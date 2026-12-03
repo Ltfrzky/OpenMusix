@@ -1,5 +1,6 @@
 //! Romanization of Chinese, Japanese and Korean lyric lines (pinyin, romaji, Revised Romanization).
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
 
 /// A language the romanizer can handle. JSON: `"zh" | "ja" | "ko"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -81,7 +82,12 @@ impl Romanizer {
             // Under a Japanese reading, Han joins Kana so kanji and kana are tokenized together.
             let mut groups: Vec<(Script, String)> = Vec::new();
             for (s, text) in script::runs(line) {
-                let s = if japanese && s == Script::Han { Script::Kana } else { s };
+                let s = match s {
+                    Script::Han if japanese => Script::Kana,
+                    // Without real kana, Kana runs contain only middle dots or long marks.
+                    Script::Kana if !japanese => Script::Other,
+                    _ => s,
+                };
                 match groups.last_mut() {
                     Some((p, t)) if *p == s => t.push_str(text),
                     _ => groups.push((s, text.to_string())),
@@ -93,7 +99,7 @@ impl Romanizer {
                 let roman = match s {
                     Script::Other => None,
                     // Bare jamo like ㅋㅋㅋ have no syllables to romanize; leave them as they are.
-                    Script::Hangul => Some(ko::romanize(&text)).filter(|r| *r != text),
+                    Script::Hangul => Some(ko::romanize(&text)).filter(|r| !r.chars().eq(text.nfc())),
                     Script::Kana => match ja.as_ref() {
                         Some(j) => Some(j.romanize(&text)),
                         None => {
@@ -277,6 +283,30 @@ mod pipeline_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn chinese_with_kana_marks_only_needs_zh() {
+        for line in ["\u{4e2d}\u{56fd}\u{30fb}\u{53f0}\u{6e7e}", "\u{4e2d}\u{56fd}\u{30fc}\u{53f0}\u{6e7e}"] {
+            let r = Romanizer::new().romanize(&[line]);
+            assert_eq!(r.missing, vec![RomanLang::Zh]);
+            assert_eq!(r.lines, vec![None]);
+        }
+    }
+    #[test] fn japanese_with_long_mark_needs_ja() {
+        let r = Romanizer::new().romanize(&["\u{30e9}\u{30fc}\u{30e1}\u{30f3}"]);
+        assert_eq!(r.missing, vec![RomanLang::Ja]);
+        assert_eq!(r.lines, vec![None]);
+    }
+    #[test] fn kana_marks_alone_need_no_pack() {
+        let r = Romanizer::new().romanize(&["\u{30fb}\u{30fc}"]);
+        assert!(r.missing.is_empty());
+        assert_eq!(r.lines, vec![None]);
+    }
+
+    #[test] fn decomposed_hangul_matches_composed() {
+        let r = Romanizer::new().romanize(&["\u{c0ac}\u{b791}", "\u{1109}\u{1161}\u{1105}\u{1161}\u{11bc}"]);
+        assert_eq!(r.lines, vec![Some("sarang".into()), Some("sarang".into())]);
+        assert!(r.missing.is_empty());
+    }
     #[test] fn non_cjk_lines_are_none() {
         let r = Romanizer::new().romanize(&["Hello world", "", "♪", "🎵!!", "ＡＢＣ"]);
         assert_eq!(r.lines, vec![None, None, None, None, None]);
