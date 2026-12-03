@@ -35,6 +35,21 @@
     { id: "transparent", label: "Transparent" },
     { id: "panel", label: "Panel" },
   ];
+  const modes: Mode[] = ["focus", "widget"];
+  function move(e: KeyboardEvent, index: number) {
+    let next: number;
+    switch (e.key) {
+      case "ArrowRight": next = (index + 1) % modes.length; break;
+      case "ArrowLeft": next = (index - 1 + modes.length) % modes.length; break;
+      case "Home": next = 0; break;
+      case "End": next = modes.length - 1; break;
+      default: return;
+    }
+    e.preventDefault();
+    const button = e.currentTarget as HTMLButtonElement;
+    (button.parentElement?.children[next] as HTMLButtonElement).focus();
+    onModeChange(modes[next]);
+  }
 </script>
 
 <section class="card">
@@ -44,8 +59,8 @@
       <div class="editing">
         <span class="caption" aria-hidden="true">Editing</span>
         <div class="seg mini" role="tablist" aria-label="Edit layout style">
-          {#each ["focus", "widget"] as m}
-            <button role="tab" aria-selected={mode === m} class:active={mode === m} onclick={() => onModeChange(m as Mode)}>{#if liveMode === m}<span class="live-dot" title="Live layout" aria-hidden="true"></span>{/if}{m === "focus" ? "Focus" : "Widget"}</button>
+          {#each modes as m, i}
+            <button role="tab" aria-selected={mode === m} tabindex={mode === m ? 0 : -1} onkeydown={(e) => move(e, i)} class:active={mode === m} onclick={() => onModeChange(m)}>{#if liveMode === m}<span class="live-dot" title="Live layout" aria-hidden="true"></span>{/if}{m === "focus" ? "Focus" : "Widget"}</button>
           {/each}
         </div>
       </div>
@@ -99,27 +114,27 @@
 
     <div class="field row wide">
       <span>Text effect</span>
-      <div class="seg">
+      <div class="seg" role="group" aria-label="Text effect">
         {#each effects as e (e.id)}
-          <button class:active={style.effect === e.id} onclick={() => set("effect", e.id)}>{e.label}</button>
+          <button aria-pressed={style.effect === e.id} class:active={style.effect === e.id} onclick={() => set("effect", e.id)}>{e.label}</button>
         {/each}
       </div>
     </div>
 
     <div class="field">
       <span>Align</span>
-      <div class="seg">
+      <div class="seg" role="group" aria-label="Align">
         {#each aligns as a (a.id)}
-          <button class:active={style.align === a.id} onclick={() => set("align", a.id)} aria-label="Align {a.id}"><span class="icon">{a.icon}</span></button>
+          <button aria-pressed={style.align === a.id} class:active={style.align === a.id} onclick={() => set("align", a.id)} aria-label="Align {a.id}"><span class="icon">{a.icon}</span></button>
         {/each}
       </div>
     </div>
 
     <div class="field">
       <span>Background</span>
-      <div class="seg">
+      <div class="seg" role="group" aria-label="Background">
         {#each backgrounds as b (b.id)}
-          <button class:active={style.background === b.id} onclick={() => set("background", b.id)}>{b.label}</button>
+          <button aria-pressed={style.background === b.id} class:active={style.background === b.id} onclick={() => set("background", b.id)}>{b.label}</button>
         {/each}
       </div>
     </div>
@@ -134,10 +149,12 @@
       <span class="hint">Word timestamps come from Enhanced LRC files. Estimated fill spreads untimed words evenly.</span>
     </label>
 
-    <label class="switch wide">
-      <span>Show album art</span>
-      <input type="checkbox" checked={style.showArt} onchange={(e) => set("showArt", e.currentTarget.checked)} />
-    </label>
+    {#if mode === "widget"}
+      <label class="switch wide">
+        <span>Show album art</span>
+        <input type="checkbox" checked={style.showArt} onchange={(e) => set("showArt", e.currentTarget.checked)} />
+      </label>
+    {/if}
     <div class="field wide">
       <label for="custom-css">Custom CSS</label>
       <textarea id="custom-css" aria-label="Custom CSS" rows="7" spellcheck="false"
