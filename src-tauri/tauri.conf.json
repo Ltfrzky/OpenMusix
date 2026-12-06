@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "OpenMusix",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "identifier": "com.openmusix.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -47,7 +47,9 @@
     "homepage": "https://github.com/Ltfrzky/OpenMusix",
     "linux": {
       "deb": {
-        "depends": ["libayatana-appindicator3-1"]
+        "depends": [
+          "libayatana-appindicator3-1"
+        ]
       }
     },
     "windows": {
