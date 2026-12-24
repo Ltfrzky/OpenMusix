@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/Ltfrzky/OpenMusix/compare/v0.1.2...v0.1.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **panel:** show language pack load failures and allow retry ([#19](https://github.com/Ltfrzky/OpenMusix/issues/19)) ([d8e383c](https://github.com/Ltfrzky/OpenMusix/commit/d8e383c213bce638f4afbc7c13c8a2eee50bff8f))
+
 ## [0.1.2](https://github.com/Ltfrzky/OpenMusix/compare/v0.1.1...v0.1.2) (2026-12-06)
 
 
