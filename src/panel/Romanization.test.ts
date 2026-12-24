@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/svelte";
 import type { PackInfo, Settings, Snapshot } from "../lib/types";
 import { PRESETS } from "../lib/presets";
 
@@ -30,6 +30,96 @@ const settings: Settings = {
 };
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 
+test("shows a loading status until the first pack read finishes", async () => {
+  let resolve!: (value: PackInfo[]) => void;
+  vi.mocked(api.listPacks).mockImplementationOnce(() => new Promise((r) => { resolve = r; }));
+  const view = render(RomanizationSection, { settings, onSave: async () => null });
+  expect(view.getByText("Loading language packs...").getAttribute("aria-live")).toBe("polite");
+  await tick();
+  resolve(packs);
+  expect(await view.findByText("Chinese (pinyin)")).toBeTruthy();
+  await waitFor(() => expect(view.queryByText("Loading language packs...")).toBeNull());
+});
+
+test("a rejected pack read shows a plain error and Retry recovers without registering listeners again", async () => {
+  vi.mocked(api.listPacks).mockRejectedValueOnce(new Error("internal read failure"));
+  const view = render(RomanizationSection, { settings, onSave: async () => null });
+  expect((await view.findByRole("alert")).textContent).toContain("Couldn't load language packs. Check your connection and try again.");
+  expect(view.queryByText(/internal read failure/)).toBeNull();
+  await waitFor(() => expect(view.queryByText("Loading language packs...")).toBeNull());
+  const registrations = [vi.mocked(onPackProgress).mock.calls.length, vi.mocked(onPacksChanged).mock.calls.length];
+  const retry = view.getByRole("button", { name: "Retry" });
+  retry.focus();
+  expect(document.activeElement).toBe(retry);
+  await fireEvent.click(retry);
+  expect(await view.findByText("Chinese (pinyin)")).toBeTruthy();
+  expect(view.queryByRole("alert")).toBeNull();
+  expect(vi.mocked(onPackProgress).mock.calls.length).toBe(registrations[0]);
+  expect(vi.mocked(onPacksChanged).mock.calls.length).toBe(registrations[1]);
+});
+
+test.each([onPackProgress, onPacksChanged])("Retry recovers a failed listener registration without duplicating the other listener (%#)", async (failedListener) => {
+  const otherListener = failedListener === onPackProgress ? onPacksChanged : onPackProgress;
+  vi.mocked(failedListener).mockRejectedValueOnce(new Error("internal listener failure"));
+  const view = render(RomanizationSection, { settings, onSave: async () => null });
+  expect((await view.findByRole("alert")).textContent).toContain("Couldn't load language packs");
+  expect(view.queryByText(/internal listener failure/)).toBeNull();
+  const failedCount = vi.mocked(failedListener).mock.calls.length;
+  const otherCount = vi.mocked(otherListener).mock.calls.length;
+  const readCount = vi.mocked(api.listPacks).mock.calls.length;
+  await fireEvent.click(view.getByRole("button", { name: "Retry" }));
+  expect(await view.findByText("Chinese (pinyin)")).toBeTruthy();
+  expect(view.queryByRole("alert")).toBeNull();
+  expect(vi.mocked(failedListener).mock.calls.length).toBe(failedCount + 1);
+  expect(vi.mocked(otherListener).mock.calls.length).toBe(otherCount);
+  expect(vi.mocked(api.listPacks).mock.calls.length).toBe(readCount + 1);
+});
+
+test("Retry reuses a pending listener and cleans up both listeners on unmount", async () => {
+  const offProgress = vi.fn();
+  const offChanged = vi.fn();
+  let resolve!: (off: () => void) => void;
+  vi.mocked(onPackProgress).mockImplementationOnce(() => new Promise((r) => { resolve = r; }));
+  vi.mocked(onPacksChanged).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(offChanged);
+  const view = render(RomanizationSection, { settings, onSave: async () => null });
+  await view.findByRole("alert");
+  const progressCount = vi.mocked(onPackProgress).mock.calls.length;
+  const readCount = vi.mocked(api.listPacks).mock.calls.length;
+  await fireEvent.click(view.getByRole("button", { name: "Retry" }));
+  await tick();
+  expect(vi.mocked(onPackProgress).mock.calls.length).toBe(progressCount);
+  expect(vi.mocked(api.listPacks).mock.calls.length).toBe(readCount);
+  resolve(offProgress);
+  expect(await view.findByText("Chinese (pinyin)")).toBeTruthy();
+  expect(view.queryByRole("alert")).toBeNull();
+  view.unmount();
+  await tick();
+  expect(offProgress).toHaveBeenCalledTimes(1);
+  expect(offChanged).toHaveBeenCalledTimes(1);
+});
+
+test("a pack-changed event during a delayed Retry read is not overwritten", async () => {
+  vi.mocked(api.listPacks).mockRejectedValueOnce(new Error("offline"));
+  const view = render(RomanizationSection, { settings, onSave: async () => null });
+  await view.findByRole("alert");
+  let resolve!: (value: PackInfo[]) => void;
+  vi.mocked(api.listPacks).mockImplementationOnce(() => new Promise((r) => { resolve = r; }));
+  await fireEvent.click(view.getByRole("button", { name: "Retry" }));
+  await tick();
+  const readCount = vi.mocked(api.listPacks).mock.calls.length;
+  const retry = view.getByRole("button", { name: "Retry" }) as HTMLButtonElement;
+  expect(retry.disabled).toBe(true);
+  await fireEvent.click(retry);
+  expect(vi.mocked(api.listPacks).mock.calls.length).toBe(readCount);
+  vi.mocked(onPacksChanged).mock.calls.at(-1)![0](packs.map((p) => p.id === "zh" ? { ...p, state: "installed" } : p));
+  resolve(packs);
+  await tick();
+  expect(view.queryByText("Download")).toBeNull();
+  expect(view.getAllByText("Remove")).toHaveLength(2);
+  expect(view.queryByRole("alert")).toBeNull();
+  expect(view.queryByText("Loading language packs...")).toBeNull();
+});
+
 test.each(["installed", "installing"])("initial pack read cannot replace a newer %s event", async (state) => {
   let resolve!: (value: PackInfo[]) => void;
   vi.mocked(api.listPacks).mockImplementationOnce(() => new Promise((r) => { resolve = r; }));
@@ -47,8 +137,9 @@ test("pack reads wait for both listeners to register", async () => {
   let resolve!: (off: () => void) => void;
   vi.mocked(onPackProgress).mockImplementationOnce(() => new Promise((r) => { resolve = r; }));
   vi.mocked(api.listPacks).mockClear();
-  render(RomanizationSection, { settings, onSave: async () => null });
+  const view = render(RomanizationSection, { settings, onSave: async () => null });
   await tick();
+  expect(view.getByText("Loading language packs...").getAttribute("aria-live")).toBe("polite");
   expect(api.listPacks).not.toHaveBeenCalled();
   resolve(() => {});
   await tick();
