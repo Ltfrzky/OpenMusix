@@ -1,7 +1,8 @@
 //! Source precedence: the PC wins; Spotify refines the same track or fills in when the PC is idle.
 use super::SourceSnapshot;
+use crate::lyrics::matching::artists_overlap;
 use crate::model::{NowPlaying, Source};
-use crate::normalize::track_key;
+use crate::normalize::{clean_artist, clean_title, match_key, track_key};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Merged {
@@ -23,7 +24,13 @@ fn from(s: &SourceSnapshot, source: Source) -> NowPlaying {
 pub fn merge(win: Option<&SourceSnapshot>, sp: Option<&SourceSnapshot>) -> Merged {
     let sp_playing = sp.filter(|s| s.is_playing);
     if let Some(w) = win.filter(|w| w.is_playing) {
-        if let Some(s) = sp_playing.filter(|s| track_key(&s.track) == track_key(&w.track)) {
+        if let Some(s) = sp_playing.filter(|s| {
+            track_key(&s.track) == track_key(&w.track)
+                || (match_key(&clean_title(&s.track.title, &s.track.artist))
+                    == match_key(&clean_title(&w.track.title, &w.track.artist))
+                    && artists_overlap(&match_key(&clean_artist(&s.track.artist)),
+                        &match_key(&clean_artist(&w.track.artist))))
+        }) {
             let mut n = from(w, Source::Spotify);
             n.position_ms = s.position_ms;
             n.sampled_at = s.sampled_at;
@@ -69,6 +76,60 @@ mod tests {
     #[test] fn pc_wins_on_different_track() {
         let m = merge(Some(&snap("A", true, 0, None)), Some(&snap("B", true, 0, None)));
         let n = m.now.unwrap(); assert_eq!(n.track.title, "A"); assert_eq!(n.source, Source::System); assert!(!m.spotify_used);
+    }
+    #[test] fn spotify_refines_multi_artist_tracks() {
+        for (pc_artist, sp_artist, pc_title, sp_title) in [("A", "A, B", "Song", "Song"),
+            ("A, B", "A", "Song", "Song"), ("A - Topic", "a, B", "Song (Official Video)", "song - Remastered")] {
+            let mut pc = snap(pc_title, true, 60_500, Some(199_000));
+            pc.track.artist = pc_artist.into(); pc.track.album = Some("PC album".into());
+            pc.track.art_url = Some("pc-art".into());
+            let mut sp = snap(sp_title, true, 61_000, Some(200_000));
+            sp.track.artist = sp_artist.into(); sp.track.album = Some("Spotify album".into());
+            sp.track.art_url = Some("spotify-art".into()); sp.sampled_at = 2000;
+            let m = merge(Some(&pc), Some(&sp)); let n = m.now.unwrap();
+            assert_eq!(n.source, Source::Spotify, "{pc_artist} / {sp_artist}"); assert!(m.spotify_used);
+            assert_eq!(n.position_ms, sp.position_ms); assert_eq!(n.sampled_at, sp.sampled_at);
+            assert_eq!(n.track.duration_ms, sp.track.duration_ms); assert_eq!(n.track.art_url, sp.track.art_url);
+            assert_eq!(n.track.album, pc.track.album);
+            assert_eq!(n.track.title, pc.track.title); assert_eq!(n.track.artist, pc.track.artist);
+            assert_eq!(track_key(&n.track), track_key(&pc.track));
+        }
+    }
+    #[test] fn multi_artist_metadata_fallbacks() {
+        let mut pc = snap("Song", true, 5, Some(200_000)); pc.track.art_url = Some("pc-art".into());
+        let mut sp = snap("Song", true, 10, None); sp.track.artist = "A, B".into();
+        sp.track.album = Some("Spotify album".into());
+        let m = merge(Some(&pc), Some(&sp)); let n = m.now.unwrap();
+        assert_eq!(n.source, Source::Spotify); assert!(m.spotify_used);
+        assert_eq!(n.track.duration_ms, pc.track.duration_ms); assert_eq!(n.track.art_url, pc.track.art_url);
+        assert_eq!(n.track.album, sp.track.album);
+    }
+    #[test] fn pc_wins_on_different_cleaned_titles() {
+        let pc = snap("Song (Official Video)", true, 5, None);
+        let mut sp = snap("Other - Remastered", true, 10, Some(200_000)); sp.track.artist = "A, B".into();
+        let m = merge(Some(&pc), Some(&sp));
+        assert_eq!(m.now.unwrap(), from(&pc, Source::System)); assert!(!m.spotify_used);
+    }
+    #[test] fn pc_wins_on_unrelated_artists() {
+        let pc = snap("Song", true, 5, None);
+        let mut sp = snap("Song", true, 10, Some(200_000)); sp.track.artist = "B, C".into();
+        let m = merge(Some(&pc), Some(&sp));
+        assert_eq!(m.now.unwrap(), from(&pc, Source::System)); assert!(!m.spotify_used);
+    }
+    #[test] fn pc_wins_on_artist_substrings_inside_words() {
+        for (pc_artist, sp_artist) in [("Sia", "Asia"), ("Asia", "Sia"), ("Artist", "Artist_name")] {
+            let mut pc = snap("Song", true, 5, None); pc.track.artist = pc_artist.into();
+            let mut sp = snap("Song", true, 10, Some(200_000)); sp.track.artist = sp_artist.into();
+            let m = merge(Some(&pc), Some(&sp));
+            assert_eq!(m.now.unwrap(), from(&pc, Source::System)); assert!(!m.spotify_used);
+        }
+    }
+    #[test] fn spotify_still_refines_equal_keys_with_empty_artists() {
+        let mut pc = snap("Song", true, 5, None); pc.track.artist.clear();
+        let mut sp = snap("Song - Remastered", true, 10, Some(200_000)); sp.track.artist.clear();
+        let m = merge(Some(&pc), Some(&sp)); let n = m.now.unwrap();
+        assert_eq!(n.source, Source::Spotify); assert!(m.spotify_used);
+        assert_eq!(n.position_ms, sp.position_ms); assert_eq!(track_key(&n.track), track_key(&pc.track));
     }
     #[test] fn spotify_when_pc_paused() {
         let m = merge(Some(&snap("A", false, 0, None)), Some(&snap("B", true, 0, None)));
