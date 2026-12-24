@@ -76,5 +76,5 @@
   .song { display: flex; flex: 1; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
   strong { font-size: 13px; font-weight: 500; }
   .actions { display: flex; gap: var(--sp-2); }
-  .err { color: var(--onair); }
+  .err { color: var(--onair-ink); }
 </style>
