@@ -30,7 +30,9 @@
   const missing = $derived(snapshot?.nowPlaying && snapshot.romanize.enabled ? snapshot.romanMissing : []);
   let packs: Partial<Record<RomanLang, PackState>> = $state({});
   let installErrors: Partial<Record<RomanLang, string>> = $state({});
-  let packRevision = 0;
+  // Counts local and event changes per language, so a late list reply cannot undo them.
+  const packRevisions: Record<RomanLang, number> = { zh: 0, ja: 0, ko: 0 };
+  const LANG_IDS = Object.keys(LANG) as RomanLang[];
   let refreshRevision = 0;
   let destroyed = false;
   let listenerFailed = $state(false);
@@ -39,11 +41,16 @@
 
   async function refreshPacks() {
     const request = ++refreshRevision;
-    const before = packRevision;
+    const before = { ...packRevisions };
     try {
       const value = await api.listPacks();
-      if (!destroyed && !listenerFailed && request === refreshRevision && before === packRevision) {
-        packs = Object.fromEntries(value.map((p) => [p.id, p]));
+      if (!destroyed && !listenerFailed && request === refreshRevision) {
+        for (const id of LANG_IDS) {
+          if (packRevisions[id] !== before[id]) continue;
+          const listed = value.find((p) => p.id === id);
+          if (listed) packs[id] = listed;
+          else delete packs[id];
+        }
       }
     } catch { /* Keep the plain Install fallback. */ }
   }
@@ -52,12 +59,12 @@
     const offs = [
       onPackProgress(({ id, pct }) => {
         if (destroyed || listenerFailed) return;
-        packRevision++;
+        packRevisions[id]++;
         packs[id] = { state: "installing", pct };
       }),
       onPacksChanged((value) => {
         if (destroyed || listenerFailed) return;
-        packRevision++;
+        for (const id of LANG_IDS) packRevisions[id]++;
         packs = Object.fromEntries(value.map((p) => [p.id, p]));
       }),
     ];
@@ -85,7 +92,7 @@
     const generation = trackGeneration;
     const attempt = { cancelled: false };
     installs.set(id, attempt);
-    packRevision++;
+    packRevisions[id]++;
     packs[id] = { state: "installing", pct: 0 };
     installErrors[id] = undefined;
     try {
@@ -99,7 +106,7 @@
     } finally {
       if (installs.get(id) === attempt) {
         installs.delete(id);
-        packRevision++;
+        packRevisions[id]++;
         if (!destroyed) await refreshPacks();
       }
     }

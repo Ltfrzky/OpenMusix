@@ -192,6 +192,20 @@ test("a stale list cannot overwrite progress", async () => {
   await waitFor(() => expect(view.getByText("52%")).toBeTruthy());
 });
 
+test("progress for one language keeps the listed state of another", async () => {
+  let finish!: (packs: PackInfo[]) => void;
+  vi.mocked(invoke).mockImplementation(() => new Promise((r) => { finish = r; }));
+  const view = render(NowPlayingCard, { snapshot: { ...romanSnapshot, romanMissing: ["ja", "zh"] }, artBase: "" });
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("list_packs"));
+  events["pack-progress"]({ payload: { id: "zh", pct: 52 } });
+  finish([japanese("installing", 23), { id: "zh", label: "Chinese", size: 1, state: "installing", pct: 5 }]);
+  await waitFor(() => expect(view.getByText("23%")).toBeTruthy());
+  expect(view.getByText("52%")).toBeTruthy();
+  expect(view.getByRole("button", { name: "Cancel Japanese pack install" })).toBeTruthy();
+  expect(view.getByRole("button", { name: "Cancel Chinese pack install" })).toBeTruthy();
+  expect(view.queryByRole("button", { name: "Install" })).toBeNull();
+});
+
 test.each(["list", "listener"])("%s failure leaves Install available", async (failure) => {
   packCommands([japanese("installing", 20)]);
   if (failure === "list") vi.mocked(invoke).mockRejectedValue("offline");
