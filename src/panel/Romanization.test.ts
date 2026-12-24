@@ -54,6 +54,7 @@ test("a rejected pack read shows a plain error and Retry recovers without regist
   await fireEvent.click(retry);
   expect(await view.findByText("Chinese (pinyin)")).toBeTruthy();
   expect(view.queryByRole("alert")).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(view.getByText("Language packs")));
   expect(vi.mocked(onPackProgress).mock.calls.length).toBe(registrations[0]);
   expect(vi.mocked(onPacksChanged).mock.calls.length).toBe(registrations[1]);
 });
