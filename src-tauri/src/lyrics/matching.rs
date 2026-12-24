@@ -49,7 +49,7 @@ fn artist_key(artist: &str) -> String {
 /// Same artist: a shared credited name, or one whole artist string inside the other at
 /// whole-word boundaries. Split-off fragments must match exactly, so "the machine" from
 /// "Florence and the Machine" never matches "Rage Against the Machine".
-fn artists_overlap(qa: &str, ra: &str) -> bool {
+pub(crate) fn artists_overlap(qa: &str, ra: &str) -> bool {
     fn names(key: &str) -> impl Iterator<Item = &str> {
         key.split([',', '&', ';'])
             .flat_map(|s| s.split(" x "))

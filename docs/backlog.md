@@ -136,11 +136,11 @@ Legend: **P0** breaks a documented flow · **P1** visible on stream or blocks a 
   - The Settings label matches the behaviour, e.g. "Hide the overlay when paused or nothing is playing".
   - Vitest with fake timers: paused + switch on → `.om-root` gone after 5 s and back on `isPlaying: true`.
 
-### B-8 · Spotify refinement is lost for multi-artist tracks
+### B-8 · Done · Spotify refinement is lost for multi-artist tracks
 - **Type:** Bug · **Priority:** P2 · **Effort:** M
 - **Rationale:** `merge` (`src-tauri/src/playback/merger.rs:26`) uses Spotify's data only when `track_key(spotify) == track_key(pc)`, an exact `artist|title` match. The Web API source joins every artist (`playback/spotify.rs`, `parse_currently_playing`: `"A, B"`). OS sources often report only the primary artist; the macOS AppleScript fallback reads `artist of t` (`macos_parse.rs:116`). For a song like "Song" by A feat. B, the keys `a|song` and `a, b|song` differ, so the PC wins and the user loses the timing and art that "Connect Spotify" promises, with no sign in the UI. *Verify on device which OS sources report only one artist. The code path is certain; how often it happens depends on the player.*
 - **Acceptance criteria:**
-  - "Same track" means the cleaned titles are equal and either artist key contains the other, the same rule as `passes_guard` with `from_search = true`. Move that rule into a shared helper.
+  - "Same track" means the cleaned titles are equal and artist keys overlap at whole-word boundaries or share a credited name, using the shared `artists_overlap` helper from the lyrics guard. Existing exact track-key matches are preserved, including empty artists.
   - Cargo test: PC `{title: "Song", artist: "A"}` plus Spotify `{title: "Song", artist: "A, B"}` → merged `source == Spotify`, using Spotify's position and duration. `pc_wins_on_different_track` still passes.
 
 ### I-2 · Done · Stop the 60 fps overlay loop when nothing needs animating — **Sprint 2**
