@@ -143,7 +143,7 @@
       <li>Copy the app's <strong>Client ID</strong> and paste it here.</li>
     </ol>
     <div class="connect">
-      <input type="text" placeholder="Client ID" spellcheck="false" bind:value={clientId} oninput={() => (clientIdDirty = true)} onkeydown={(e) => e.key === "Enter" && connect()} />
+      <input type="text" aria-label="Client ID" placeholder="Client ID" spellcheck="false" bind:value={clientId} oninput={() => (clientIdDirty = true)} onkeydown={(e) => e.key === "Enter" && connect()} />
       <button class="btn tally" onclick={connect} disabled={waiting}>{waiting ? "Waiting for browser…" : "Connect"}</button>
       {#if waiting}<button class="btn ghost" onclick={clearWaiting}>Cancel</button>{/if}
     </div>
