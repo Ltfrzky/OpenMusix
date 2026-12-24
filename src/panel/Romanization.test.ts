@@ -244,13 +244,16 @@ test("missing pack hint hidden when romanization is off", () => {
 });
 
 
-test("cancel failures appear inline", async () => {
-  packs[0] = { ...packs[0], state: "installing", pct: 62 };
-  cancelPackInstall.mockRejectedValueOnce("Cancel unavailable");
-  const { getByText, findByText } = render(RomanizationSection, { settings, onSave: vi.fn(async () => null) });
-  await tick();
-  await fireEvent.click(getByText("Cancel"));
-  expect(await findByText("Cancel unavailable")).toBeTruthy();
+test.each(["Download", "Remove", "Cancel"])("%s failures are announced as alerts", async (action) => {
+  if (action === "Download") installPack.mockRejectedValueOnce("Download unavailable");
+  if (action === "Remove") vi.mocked(api.removePack).mockRejectedValueOnce("Remove unavailable");
+  if (action === "Cancel") {
+    packs[0] = { ...packs[0], state: "installing", pct: 62 };
+    cancelPackInstall.mockRejectedValueOnce("Cancel unavailable");
+  }
+  const { findByRole } = render(RomanizationSection, { settings, onSave: vi.fn(async () => null) });
+  await fireEvent.click(await findByRole("button", { name: new RegExp(action) }));
+  expect((await findByRole("alert")).textContent).toBe(`${action} unavailable`);
 });
 
 

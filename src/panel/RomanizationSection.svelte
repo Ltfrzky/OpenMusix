@@ -126,7 +126,7 @@
     <span class="lbl" tabindex="-1" bind:this={packsLabel}>Language packs</span>
     {#if packsLoading}<p class="hint" aria-live="polite">Loading language packs...</p>{/if}
     {#if loadError || listenerError}
-      <p class="hint load-err" role="alert">Couldn't load language packs. Check your connection and try again.</p>
+      <p class="hint err" role="alert">Couldn't load language packs. Check your connection and try again.</p>
       <div><button class="btn" disabled={packsLoading} onclick={retryPacks}>Retry</button></div>
     {/if}
     <ul class="packs">
@@ -148,7 +148,7 @@
               <button class="btn" onclick={() => install(p.id)}>Reinstall</button>
             {/if}
           </span>
-          {#if errors[p.id]}<p class="hint err">{errors[p.id]}</p>{/if}
+          {#if errors[p.id]}<p class="hint err" role="alert">{errors[p.id]}</p>{/if}
         </li>
       {/each}
     </ul>
@@ -219,9 +219,6 @@
     min-width: 140px;
   }
   .err {
-    color: var(--onair);
-  }
-  .load-err {
     color: var(--onair-ink);
   }
   .lbl:focus { outline: none; }
