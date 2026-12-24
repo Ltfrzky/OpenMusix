@@ -7,31 +7,69 @@
 
   let packs: PackInfo[] = $state([]);
   let errors: Partial<Record<RomanLang, string>> = $state({});
+  let packsLoading = $state(true);
+  let loadError = $state(false);
+  let listenerError = $state(false);
+  let loadingAttempt = false;
   let packRevision = 0;
   let refreshRevision = 0;
   let destroyed = false;
+  const offs: (Promise<() => void> | undefined)[] = [];
+  const listeners = [
+    () => onPackProgress(({ id, pct }) => {
+      packRevision++;
+      packs = packs.map((p) => (p.id === id ? { id: p.id, label: p.label, size: p.size, state: "installing", pct } : p));
+    }),
+    () => onPacksChanged((p) => { packRevision++; packs = p; }),
+  ];
 
   async function refresh() {
     const request = ++refreshRevision;
     const before = packRevision;
     try {
       const value = await api.listPacks();
-      if (!destroyed && request === refreshRevision && before === packRevision) packs = value;
-    } catch {}
+      if (!destroyed && request === refreshRevision) {
+        if (before === packRevision) packs = value;
+        loadError = false;
+      }
+    } catch {
+      if (!destroyed && request === refreshRevision) loadError = true;
+    }
+  }
+
+  let packsLabel: HTMLElement | undefined = $state();
+
+  async function retryPacks() {
+    const hadFocus = document.activeElement instanceof HTMLElement && document.activeElement.closest(".field") === packsLabel?.parentElement;
+    await loadPacks();
+    if (hadFocus && !destroyed && !loadError && !listenerError) packsLabel?.focus();
+  }
+
+  async function loadPacks() {
+    if (loadingAttempt || destroyed) return;
+    loadingAttempt = true;
+    packsLoading = true;
+    try {
+      await Promise.all(listeners.map((listen, i) => offs[i] ??= listen().catch((e) => {
+        offs[i] = undefined;
+        throw e;
+      })));
+      if (destroyed) return;
+      listenerError = false;
+      await refresh();
+    } catch {
+      if (!destroyed) listenerError = true;
+    } finally {
+      if (!destroyed) packsLoading = false;
+      loadingAttempt = false;
+    }
   }
 
   onMount(() => {
-    const offs = [
-      onPackProgress(({ id, pct }) => {
-        packRevision++;
-        packs = packs.map((p) => (p.id === id ? { id: p.id, label: p.label, size: p.size, state: "installing", pct } : p));
-      }),
-      onPacksChanged((p) => { packRevision++; packs = p; }),
-    ];
-    Promise.all(offs).then(() => { if (!destroyed) return refresh(); }).catch(() => {});
+    void loadPacks();
     return () => {
       destroyed = true;
-      offs.forEach((o) => o.then((un) => un()).catch(() => {}));
+      offs.forEach((o) => o?.then((un) => un()).catch(() => {}));
     };
   });
 
@@ -85,7 +123,12 @@
     </div>
   </fieldset>
   <div class="field">
-    <span class="lbl">Language packs</span>
+    <span class="lbl" tabindex="-1" bind:this={packsLabel}>Language packs</span>
+    {#if packsLoading}<p class="hint" aria-live="polite">Loading language packs...</p>{/if}
+    {#if loadError || listenerError}
+      <p class="hint load-err" role="alert">Couldn't load language packs. Check your connection and try again.</p>
+      <div><button class="btn" disabled={packsLoading} onclick={retryPacks}>Retry</button></div>
+    {/if}
     <ul class="packs">
       {#each packs as p (p.id)}
         <li>
@@ -178,4 +221,8 @@
   .err {
     color: var(--onair);
   }
+  .load-err {
+    color: var(--onair-ink);
+  }
+  .lbl:focus { outline: none; }
 </style>
