@@ -1,6 +1,7 @@
 <script lang="ts">
-  import type { RomanLang, Snapshot } from "../lib/types";
-  import { api } from "./api";
+  import { onMount } from "svelte";
+  import type { PackState, RomanLang, Snapshot } from "../lib/types";
+  import { api, onPackProgress, onPacksChanged } from "./api";
 
   let { snapshot, artBase, onHide }: {
     snapshot: Snapshot | null;
@@ -27,17 +28,100 @@
 
   const LANG: Record<RomanLang, string> = { zh: "Chinese", ja: "Japanese", ko: "Korean" };
   const missing = $derived(snapshot?.nowPlaying && snapshot.romanize.enabled ? snapshot.romanMissing : []);
-  let installing: RomanLang | null = $state(null);
-  let installError: string | null = $state(null);
+  let packs: Partial<Record<RomanLang, PackState>> = $state({});
+  let installErrors: Partial<Record<RomanLang, string>> = $state({});
+  // Counts local and event changes per language, so a late list reply cannot undo them.
+  const packRevisions: Record<RomanLang, number> = { zh: 0, ja: 0, ko: 0 };
+  const LANG_IDS = Object.keys(LANG) as RomanLang[];
+  let refreshRevision = 0;
+  let destroyed = false;
+  let listenerFailed = $state(false);
+  let trackGeneration = 0;
+  const installs = new Map<RomanLang, { cancelled: boolean }>();
+
+  async function refreshPacks() {
+    const request = ++refreshRevision;
+    const before = { ...packRevisions };
+    try {
+      const value = await api.listPacks();
+      if (!destroyed && !listenerFailed && request === refreshRevision) {
+        for (const id of LANG_IDS) {
+          if (packRevisions[id] !== before[id]) continue;
+          const listed = value.find((p) => p.id === id);
+          if (listed) packs[id] = listed;
+          else delete packs[id];
+        }
+      }
+    } catch { /* Keep the plain Install fallback. */ }
+  }
+
+  onMount(() => {
+    const offs = [
+      onPackProgress(({ id, pct }) => {
+        if (destroyed || listenerFailed) return;
+        packRevisions[id]++;
+        packs[id] = { state: "installing", pct };
+      }),
+      onPacksChanged((value) => {
+        if (destroyed || listenerFailed) return;
+        for (const id of LANG_IDS) packRevisions[id]++;
+        packs = Object.fromEntries(value.map((p) => [p.id, p]));
+      }),
+    ];
+    void Promise.all(offs).then(() => {
+      if (!destroyed) return refreshPacks();
+    }).catch(() => {
+      listenerFailed = true;
+      if (!destroyed) {
+        packs = Object.fromEntries(Object.entries(packs).filter(([id]) => installs.has(id as RomanLang)));
+      }
+    });
+    return () => {
+      destroyed = true;
+      offs.forEach((off) => { void off.then((unlisten) => unlisten()).catch(() => {}); });
+    };
+  });
+
+  $effect(() => {
+    trackKey;
+    trackGeneration++;
+    installErrors = {};
+  });
+
   async function install(id: RomanLang) {
-    installing = id;
-    installError = null;
+    const generation = trackGeneration;
+    const attempt = { cancelled: false };
+    installs.set(id, attempt);
+    packRevisions[id]++;
+    packs[id] = { state: "installing", pct: 0 };
+    installErrors[id] = undefined;
     try {
       await api.installPack(id);
+      if (!destroyed && installs.get(id) === attempt) delete packs[id];
     } catch (e) {
-      installError = String(e);
+      if (!destroyed && installs.get(id) === attempt) {
+        packs[id] = { state: "notInstalled" };
+        if (!attempt.cancelled && generation === trackGeneration) installErrors[id] = String(e);
+      }
     } finally {
-      installing = null;
+      if (installs.get(id) === attempt) {
+        installs.delete(id);
+        packRevisions[id]++;
+        if (!destroyed) await refreshPacks();
+      }
+    }
+  }
+
+  async function cancel(id: RomanLang) {
+    const generation = trackGeneration;
+    const attempt = installs.get(id);
+    if (attempt) attempt.cancelled = true;
+    installErrors[id] = undefined;
+    try {
+      await api.cancelPackInstall(id);
+    } catch (e) {
+      if (attempt) attempt.cancelled = false;
+      if (!destroyed && generation === trackGeneration) installErrors[id] = String(e);
     }
   }
 
@@ -138,12 +222,16 @@
       {#if reloadError}<p class="roman-hint err">{reloadError}</p>{/if}
       {#if hideError}<p class="roman-hint err" role="alert">{hideError}</p>{/if}
       {#each missing as id (id)}
+        {@const pack = packs[id]}
         <p class="roman-hint">
           This song is in {LANG[id]}. Install the {LANG[id]} pack to romanize it.
-          <button class="btn" disabled={installing !== null} onclick={() => install(id)}>Install</button>
+          {#if pack?.state === "installing" && !listenerFailed}<span class="pct">{pack.pct}%</span>{/if}
+          <button class="btn"
+            aria-label={pack?.state === "installing" ? `Cancel ${LANG[id]} pack install` : undefined}
+            onclick={(event) => pack?.state === "installing" ? (event.detail > 1 ? undefined : cancel(id)) : install(id)}>{pack?.state === "installing" ? "Cancel" : "Install"}</button>
         </p>
+        {#if installErrors[id]}<p class="roman-hint err" role="alert">{LANG[id]}: <span>{installErrors[id]}</span></p>{/if}
       {/each}
-      {#if missing.length && installError}<p class="roman-hint err">{installError}</p>{/if}
     {/if}
   </div>
   {#if np}
@@ -165,6 +253,7 @@
 </section>
 
 <style>
+  .pct { font-variant-numeric: tabular-nums; }
   .np {
     position: relative;
     isolation: isolate;
