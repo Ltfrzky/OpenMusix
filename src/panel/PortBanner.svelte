@@ -6,7 +6,7 @@
 
 {#if status && status.state !== "running"}
   <div class="banner" role="alert">
-    <span class="icon">warning</span>
+    <span class="icon" aria-hidden="true">warning</span>
     <p>
       {#if status.state === "portInUse"}
         <strong>Port {status.port} is in use by another program.</strong> The overlay is offline until the port is free or changed.

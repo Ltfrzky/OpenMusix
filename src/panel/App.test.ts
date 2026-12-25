@@ -51,7 +51,7 @@ test.each(["save", "read", "recovery"])("an older %s reply cannot restore a revo
   const pending = new Promise<typeof settings>((r) => { resolve = r; });
   if (source === "read") {
     vi.mocked(api.getSettings).mockImplementationOnce(async () => await pending as Awaited<ReturnType<typeof api.getSettings>>);
-    await fireEvent.click(view.getByRole("button", { name: /Settings/ }));
+    await fireEvent.click(view.getByRole("button", { name: "Settings" }));
   } else {
     if (source === "recovery") {
       updateSettings.mockRejectedValueOnce("Save failed");
@@ -234,12 +234,12 @@ test("inline save errors appear once and do not follow users to Live", async () 
   const { getByRole, getByLabelText, getAllByText, queryByText } = render(App);
   releaseListen();
   await tick();
-  await fireEvent.click(getByRole("button", { name: "settingsSettings" }));
+  await fireEvent.click(getByRole("button", { name: "Settings" }));
   await fireEvent.input(getByLabelText("Local port"), { target: { value: "9000" } });
   await fireEvent.click(getByRole("button", { name: "Apply" }));
   await tick();
   expect(getAllByText("Port unavailable")).toHaveLength(1);
-  await fireEvent.click(getByRole("button", { name: "sensorsLive" }));
+  await fireEvent.click(getByRole("button", { name: "Live" }));
   expect(queryByText("Port unavailable")).toBeNull();
 });
 
@@ -261,11 +261,11 @@ test("settings toggle failures remain inline", async () => {
   const { getByRole, getByLabelText, getAllByText, queryByText } = render(App);
   releaseListen();
   await tick();
-  await fireEvent.click(getByRole("button", { name: "settingsSettings" }));
+  await fireEvent.click(getByRole("button", { name: "Settings" }));
   await fireEvent.click(getByLabelText("Start at login"));
   await tick();
   expect(getAllByText("Autostart unavailable")).toHaveLength(1);
-  await fireEvent.click(getByRole("button", { name: "sensorsLive" }));
+  await fireEvent.click(getByRole("button", { name: "Live" }));
   expect(queryByText("Autostart unavailable")).toBeNull();
 });
 
@@ -274,7 +274,7 @@ test("saved song removal updates the settings card through the dedicated command
   const { getByRole, queryByRole } = render(App);
   releaseListen();
   await tick();
-  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  await fireEvent.click(getByRole("button", { name: "Settings" }));
   await fireEvent.click(getByRole("button", { name: "Forget a - b" }));
   expect(api.forgetTrack).toHaveBeenCalledWith("a|b");
   expect(queryByRole("button", { name: "Forget a - b" })).toBeNull();
@@ -287,7 +287,7 @@ test("opening Settings refreshes songs saved since startup", async () => {
   releaseListen();
   await tick();
   vi.mocked(api.getSettings).mockResolvedValueOnce({ ...settings, trackOffsetsMs: { "fresh|song": 200 } } as Awaited<ReturnType<typeof api.getSettings>>);
-  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  await fireEvent.click(getByRole("button", { name: "Settings" }));
   expect(getByRole("button", { name: "Forget fresh - song" })).toBeTruthy();
 });
 
@@ -302,7 +302,7 @@ test.each(["refresh", "save"])("an older %s cannot restore a song just forgotten
     updateSettings.mockImplementationOnce(() => new Promise((done) => { resolve = () => done(settings); }));
     await fireEvent.click(getByRole("button", { name: /Show read-along/ }));
   }
-  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  await fireEvent.click(getByRole("button", { name: "Settings" }));
   await fireEvent.click(getByRole("button", { name: "Forget a - b" }));
   resolve();
   await tick();
@@ -320,10 +320,10 @@ test.each([false, true])("overlapping forgets remove both songs (newest reply fi
   const { getByRole, queryByRole } = render(App);
   releaseListen();
   await tick();
-  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  await fireEvent.click(getByRole("button", { name: "Settings" }));
   await fireEvent.click(getByRole("button", { name: "Forget a - b" }));
-  await fireEvent.click(getByRole("button", { name: "sensorsLive" }));
-  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  await fireEvent.click(getByRole("button", { name: "Live" }));
+  await fireEvent.click(getByRole("button", { name: "Settings" }));
   await fireEvent.click(getByRole("button", { name: "Forget other - song" }));
   const replyA = () => resolveA({ ...settings, trackOffsetsMs: {} } as Saved);
   const replyB = () => resolveB({ ...settings, trackOffsetsMs: {}, hiddenTracks: [] } as Saved);
@@ -340,7 +340,7 @@ test("failed forgets still show the saved song error and allow retry", async () 
   const { getByRole, queryByRole } = render(App);
   releaseListen();
   await tick();
-  await fireEvent.click(getByRole("button", { name: /Settings/ }));
+  await fireEvent.click(getByRole("button", { name: "Settings" }));
   await fireEvent.click(getByRole("button", { name: "Forget a - b" }));
   expect(getByRole("alert").textContent).toBe("Could not forget song");
   expect(getByRole("button", { name: "Forget a - b" }).hasAttribute("disabled")).toBe(false);
@@ -422,4 +422,19 @@ test("regeneration keeps confirmed token when saving and settings recovery both 
   expect(writeText).toHaveBeenLastCalledWith(settings.apiToken);
   await fireEvent.click(view.getByText("Copy API URL"));
   expect(writeText).toHaveBeenLastCalledWith("ws://127.0.0.1:7878/api/v1/ws?token=" + settings.apiToken);
+});
+
+test("nav buttons are named by their visible words and decorative icons are hidden", async () => {
+  const { getByRole, container } = render(App);
+  await tick();
+  expect(getByRole("button", { name: "Live" })).toBeTruthy();
+  expect(getByRole("button", { name: "Settings" })).toBeTruthy();
+  for (const icon of container.querySelectorAll(".rail .icon")) expect(icon.closest("[aria-hidden=true]")).toBeTruthy();
+});
+
+test("the port banner icon is hidden from screen readers", async () => {
+  vi.mocked(api.serverStatus).mockResolvedValueOnce({ state: "portInUse", port: 7878 });
+  const { getByRole } = render(App);
+  await tick();
+  expect(getByRole("alert").querySelector(".icon")?.getAttribute("aria-hidden")).toBe("true");
 });

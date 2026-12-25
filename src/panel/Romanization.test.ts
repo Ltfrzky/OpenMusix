@@ -262,3 +262,20 @@ test("romanization save failures appear inline", async () => {
   await fireEvent.click(getByLabelText("Romanize Chinese, Japanese and Korean lyrics"));
   expect((await findByRole("alert")).textContent).toBe("Save unavailable");
 });
+
+test.each([
+  ["notInstalled", "Download"],
+  ["installing", "Cancel"],
+  ["installed", "Remove"],
+  ["updateAvailable", "Update"],
+  ["broken", "Reinstall"],
+] as const)("%s buttons for two packs have distinguishable names", async (state, verb) => {
+  packs = packs.slice(0, 2).map((p) => ({ id: p.id, label: p.label, size: p.size, state, pct: 1 }) as PackInfo);
+  const view = render(RomanizationSection, { settings, onSave: async () => null });
+  await tick();
+  for (const language of ["Chinese", "Japanese"]) {
+    const button = view.getByRole("button", { name: `${verb} ${language} pack` });
+    expect(button.textContent).toContain(verb);
+    expect(button.querySelector(".icon")?.getAttribute("aria-hidden") ?? "true").toBe("true");
+  }
+});

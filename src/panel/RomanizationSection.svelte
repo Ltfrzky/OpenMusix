@@ -94,6 +94,7 @@
     return act(id, api.installPack);
   }
 
+  const LANG: Record<RomanLang, string> = { zh: "Chinese", ja: "Japanese", ko: "Korean" };
   const mb = (n: number) => `${(n / 1_000_000).toFixed(1)} MB`;
   const options: { value: RomanDisplay; label: string }[] = [
     { value: "below", label: "Under the original" },
@@ -136,16 +137,16 @@
           <span class="size">{p.state === "builtIn" ? "Built-in" : mb(p.size)}</span>
           <span class="act">
             {#if p.state === "notInstalled"}
-              <button class="btn" onclick={() => install(p.id)}><span class="icon">download</span>Download</button>
+              <button class="btn" aria-label="Download {LANG[p.id]} pack" onclick={() => install(p.id)}><span class="icon" aria-hidden="true">download</span>Download</button>
             {:else if p.state === "installing"}
               <span class="pct">{p.pct}%</span>
-              <button class="btn ghost" onclick={() => act(p.id, api.cancelPackInstall)}>Cancel</button>
+              <button class="btn ghost" onclick={() => act(p.id, api.cancelPackInstall)} aria-label="Cancel {LANG[p.id]} pack">Cancel</button>
             {:else if p.state === "installed"}
-              <button class="btn ghost" onclick={() => act(p.id, api.removePack)}>Remove</button>
+              <button class="btn ghost" onclick={() => act(p.id, api.removePack)} aria-label="Remove {LANG[p.id]} pack">Remove</button>
             {:else if p.state === "updateAvailable"}
-              <button class="btn" onclick={() => install(p.id)}>Update</button>
+              <button class="btn" onclick={() => install(p.id)} aria-label="Update {LANG[p.id]} pack">Update</button>
             {:else if p.state === "broken"}
-              <button class="btn" onclick={() => install(p.id)}>Reinstall</button>
+              <button class="btn" onclick={() => install(p.id)} aria-label="Reinstall {LANG[p.id]} pack">Reinstall</button>
             {/if}
           </span>
           {#if errors[p.id]}<p class="hint err" role="alert">{errors[p.id]}</p>{/if}

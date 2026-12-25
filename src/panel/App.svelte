@@ -199,8 +199,8 @@
 <div class="shell">
   <nav class="rail" aria-label="Main">
     <span class="mark" aria-hidden="true"><span class="icon">graphic_eq</span></span>
-    <button class="nav" class:active={tab === "live"} aria-current={tab === "live" ? "page" : undefined} onclick={() => (tab = "live")}><span class="icon">sensors</span>Live</button>
-    <button class="nav" class:active={tab === "settings"} aria-current={tab === "settings" ? "page" : undefined} onclick={openSettings}><span class="icon">settings</span>Settings</button>
+    <button class="nav" class:active={tab === "live"} aria-current={tab === "live" ? "page" : undefined} onclick={() => (tab = "live")}><span class="icon" aria-hidden="true">sensors</span>Live</button>
+    <button class="nav" class:active={tab === "settings"} aria-current={tab === "settings" ? "page" : undefined} onclick={openSettings}><span class="icon" aria-hidden="true">settings</span>Settings</button>
     <div class="grow"></div>
     <span class="led" class:ok={server?.state === "running"} aria-hidden="true"></span>
   </nav>

@@ -206,3 +206,8 @@ test("listener disposal rejection is handled", async () => {
   await tick();
   expect(off).toHaveBeenCalledTimes(1);
 });
+
+test("the Client ID field has an accessible name and keeps its placeholder", async () => {
+  const view = render(SpotifySetup, { settings, onSave: async () => null });
+  expect(view.getByRole("textbox", { name: "Client ID" }).getAttribute("placeholder")).toBe("Client ID");
+});
