@@ -73,6 +73,73 @@ test("recorder reports binding conflicts and Escape cancels recording", async ()
   expect(recorder.textContent).toContain("Not set");
 });
 
+const UNSUPPORTED = /That key isn't supported/;
+
+async function startRecording(onSave = vi.fn(async () => null as string | null)) {
+  const view = render(SettingsView, { settings, onSave });
+  const recorder = view.getByRole("button", { name: "Switch-layout hotkey" });
+  await fireEvent.click(recorder);
+  return { ...view, recorder, onSave };
+}
+
+test.each([
+  "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+  "Numpad0", "Numpad1", "Numpad2", "Numpad3", "Numpad4",
+  "Numpad5", "Numpad6", "Numpad7", "Numpad8", "Numpad9",
+])("records %s with modifiers", async (code) => {
+  const { recorder, onSave } = await startRecording();
+  await fireEvent.keyDown(recorder, { code, key: code, ctrlKey: true, altKey: true });
+  expect(onSave).toHaveBeenCalledWith({ hotkey: `Ctrl+Alt+${code}` });
+});
+
+test.each([
+  ["Comma", ","], ["NumpadAdd", "+"], ["Enter", "Enter"],
+])("explains that %s is unsupported and keeps recording", async (code, key) => {
+  const { recorder, onSave, getByRole, queryByRole } = await startRecording();
+  await fireEvent.keyDown(recorder, { code, key, ctrlKey: true });
+  expect(getByRole("alert").textContent).toMatch(UNSUPPORTED);
+  expect(recorder.textContent).toContain("Press a shortcut");
+  expect(onSave).not.toHaveBeenCalled();
+  await fireEvent.keyDown(recorder, { code: "ArrowLeft", key: "ArrowLeft", ctrlKey: true });
+  expect(onSave).toHaveBeenCalledWith({ hotkey: "Ctrl+ArrowLeft" });
+  expect(queryByRole("alert")).toBeNull();
+});
+
+test("a new recording clears the unsupported key message", async () => {
+  const { recorder, queryByRole } = await startRecording();
+  await fireEvent.keyDown(recorder, { code: "Comma", key: ",", ctrlKey: true });
+  await fireEvent.click(recorder);
+  expect(queryByRole("alert")).toBeNull();
+});
+
+test.each([
+  ["ControlLeft", "Control"], ["AltLeft", "Alt"], ["ShiftRight", "Shift"],
+  ["MetaLeft", "Meta"], ["AltRight", "AltGraph"],
+])("pressing only %s (%s) shows no error and keeps recording", async (code, key) => {
+  const { recorder, onSave, queryByRole } = await startRecording();
+  await fireEvent.keyDown(recorder, { code, key });
+  expect(queryByRole("alert")).toBeNull();
+  expect(recorder.textContent).toContain("Press a shortcut");
+  expect(onSave).not.toHaveBeenCalled();
+});
+
+test.each([false, true])("Tab (shift: %s) ends recording without blocking focus movement", async (shiftKey) => {
+  const { recorder, onSave, queryByRole } = await startRecording();
+  const notPrevented = await fireEvent.keyDown(recorder, { code: "Tab", key: "Tab", shiftKey });
+  expect(notPrevented).toBe(true);
+  expect(recorder.textContent).toContain("Not set");
+  expect(queryByRole("alert")).toBeNull();
+  expect(onSave).not.toHaveBeenCalled();
+});
+
+test.each(["ctrlKey", "altKey", "metaKey"])("Tab with %s stays in the recorder", async (mod) => {
+  const { recorder, getByRole } = await startRecording();
+  const notPrevented = await fireEvent.keyDown(recorder, { code: "Tab", key: "Tab", [mod]: true });
+  expect(notPrevented).toBe(false);
+  expect(getByRole("alert").textContent).toMatch(UNSUPPORTED);
+  expect(recorder.textContent).toContain("Press a shortcut");
+});
+
 test("editing the port clears the previous success note", async () => {
   const { getByLabelText, getByText, queryByText } = render(SettingsView, { settings, onSave: async () => null });
   await fireEvent.input(getByLabelText("Local port"), { target: { value: "9000" } });

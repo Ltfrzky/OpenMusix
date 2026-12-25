@@ -184,6 +184,15 @@ mod tests {
         }
     }
 
+    #[test] fn recorder_arrow_and_numpad_strings_parse() {
+        let keys = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].map(String::from)
+            .into_iter().chain((0..=9).map(|n| format!("Numpad{n}")));
+        for key in keys {
+            let accel = format!("Ctrl+Alt+{key}");
+            assert!(accel.parse::<Shortcut>().is_ok(), "{accel}");
+        }
+    }
+
     #[test] fn unchanged_unregistered_shortcut_retries_registration() {
         let mut registered = false;
         replace_hotkey(Some("Ctrl+Alt+F7"), "Ctrl+Alt+F7", |_| Ok(false),
