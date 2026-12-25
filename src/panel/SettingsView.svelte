@@ -69,20 +69,29 @@
   function keyName(e: KeyboardEvent): string | null {
     if (/^Key[A-Z]$/.test(e.code)) return e.code.slice(3);
     if (/^Digit\d$/.test(e.code)) return e.code.slice(5);
-    if (/^F\d{1,2}$/.test(e.code)) return e.code;
+    if (/^(F\d{1,2}|Arrow(Up|Down|Left|Right)|Numpad\d)$/.test(e.code)) return e.code;
     if (["Space", "Home", "End", "PageUp", "PageDown", "Insert", "Delete"].includes(e.code)) return e.code;
     return null;
   }
 
   async function record(e: KeyboardEvent) {
     if (!recording) return;
+    // Plain Tab must still leave the recorder, so keyboard users are never trapped.
+    if (e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      recording = null;
+      return;
+    }
     e.preventDefault();
     if (e.key === "Escape") {
       recording = null;
       return;
     }
+    if (["Control", "Alt", "AltGraph", "Shift", "Meta"].includes(e.key)) return; // still holding modifiers
     const key = keyName(e);
-    if (!key) return; // still holding modifiers
+    if (!key) {
+      hotkeyError = "That key isn't supported. Use a letter, number, F-key, arrow, numpad number, Space, Home, End, Page Up, Page Down, Insert or Delete.";
+      return;
+    }
     const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Super"].filter(Boolean);
     if (!mods.length) {
       hotkeyError = "Use at least one modifier (Ctrl, Alt, Shift).";
@@ -229,14 +238,14 @@
   }
   .recorder {
     justify-content: flex-start;
-    width: 124px;
+    min-width: 124px;
     background: rgba(0, 0, 0, 0.18);
     box-shadow: inset 0 0 0 1px var(--rule-field);
     font-variant-numeric: tabular-nums;
     font-size: 14px;
   }
   .inline:not(:has(.recorder + .btn)) .recorder {
-    width: 200px;
+    min-width: 200px;
   }
   .card {
     container-type: inline-size;
