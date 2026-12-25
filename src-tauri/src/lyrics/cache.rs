@@ -1,5 +1,6 @@
 //! On-disk lyrics cache: one JSON file per track key, TTL by result kind.
 use crate::model::LyricsResult;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
@@ -32,7 +33,26 @@ impl Entry {
 
 pub struct LyricsCache {
     dir: PathBuf,
-    mutation: Mutex<()>,
+    mutation: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    epoch: u64,
+    invalidations: HashMap<String, u64>,
+}
+
+/// Captured before a lookup; only invalidation of its key or a clear revokes it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct CacheToken {
+    epoch: u64,
+    invalidations: u64,
+}
+
+impl State {
+    fn token(&self, key: &str) -> CacheToken {
+        CacheToken { epoch: self.epoch, invalidations: self.invalidations.get(key).copied().unwrap_or(0) }
+    }
 }
 
 fn secs(t: SystemTime) -> u64 {
@@ -41,7 +61,11 @@ fn secs(t: SystemTime) -> u64 {
 
 impl LyricsCache {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir, mutation: Mutex::new(()) }
+        Self { dir, mutation: Mutex::new(State::default()) }
+    }
+
+    pub(super) fn token(&self, key: &str) -> CacheToken {
+        self.mutation.lock().expect("lyrics cache mutation lock").token(key)
     }
 
     fn path(&self, key: &str) -> PathBuf {
@@ -100,9 +124,16 @@ impl LyricsCache {
         removed
     }
 
-    /// Best effort: failures are logged and ignored (the cache is an optimisation).
+    #[cfg(test)]
     pub fn put(&self, key: &str, r: &LyricsResult, duration_ms: Option<u64>, now: SystemTime) {
-        let _guard = self.mutation.lock().expect("lyrics cache mutation lock");
+        self.put_if_valid(key, self.token(key), r, duration_ms, now);
+    }
+
+    /// Check and write under the same lock so an invalidated lookup cannot restore old lyrics.
+    /// Best effort: failures are logged and ignored (the cache is an optimisation).
+    pub(super) fn put_if_valid(&self, key: &str, token: CacheToken, r: &LyricsResult, duration_ms: Option<u64>, now: SystemTime) {
+        let state = self.mutation.lock().expect("lyrics cache mutation lock");
+        if state.token(key) != token { return; }
         let write = || -> std::io::Result<()> {
             std::fs::create_dir_all(&self.dir)?;
             let path = self.path(key);
@@ -117,7 +148,9 @@ impl LyricsCache {
     }
 
     pub fn remove(&self, key: &str) -> std::io::Result<()> {
-        let _guard = self.mutation.lock().expect("lyrics cache mutation lock");
+        let mut state = self.mutation.lock().expect("lyrics cache mutation lock");
+        // Revoke in-flight writes even if removing the file fails.
+        *state.invalidations.entry(key.to_owned()).or_default() += 1;
         match std::fs::remove_file(self.path(key)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -125,7 +158,9 @@ impl LyricsCache {
     }
 
     pub fn clear(&self) -> std::io::Result<()> {
-        let _guard = self.mutation.lock().expect("lyrics cache mutation lock");
+        let mut state = self.mutation.lock().expect("lyrics cache mutation lock");
+        state.epoch += 1;
+        state.invalidations.clear();
         match std::fs::remove_dir_all(&self.dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
