@@ -238,14 +238,14 @@
   }
   .recorder {
     justify-content: flex-start;
-    width: 124px;
+    min-width: 124px;
     background: rgba(0, 0, 0, 0.18);
     box-shadow: inset 0 0 0 1px var(--rule-field);
     font-variant-numeric: tabular-nums;
     font-size: 14px;
   }
   .inline:not(:has(.recorder + .btn)) .recorder {
-    width: 200px;
+    min-width: 200px;
   }
   .card {
     container-type: inline-size;
