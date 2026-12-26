@@ -61,6 +61,7 @@
       return;
     }
     if (p === settings.port) return;
+    portInput?.focus();
     const revision = ++portRevision;
     portError = null;
     portSuccess = null;
