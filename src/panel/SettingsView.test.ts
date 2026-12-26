@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render } from "@testing-library/svelte";
+import { act, cleanup, fireEvent, render, within } from "@testing-library/svelte";
 import { PRESETS } from "../lib/presets";
 import type { Settings } from "../lib/types";
 import { api } from "./api";
@@ -44,6 +44,100 @@ test.each([0, 81, 1023, 70000])("Apply rejects port %i and names the exception",
   await fireEvent.click(getByText("Apply"));
   expect(onSave).not.toHaveBeenCalled();
   expect(getByText("Choose port 80, or a port between 1024 and 65535.")).toBeTruthy();
+});
+
+const portHint = "OBS and the Spotify redirect use this port. Default 7878.";
+
+async function submitPort(view: ReturnType<typeof render<typeof SettingsView>>, method: "Apply" | "Enter") {
+  if (method === "Enter") await fireEvent.keyDown(view.getByLabelText("Local port"), { key: "Enter" });
+  else await fireEvent.click(view.getByText("Apply"));
+}
+
+test.each([
+  [100, "Apply"], [70000, "Apply"], [100, "Enter"], [70000, "Enter"],
+] as const)("port %i submitted with %s announces an error that editing clears", async (port, method) => {
+  const onSave = vi.fn(async () => null);
+  const view = render(SettingsView, { settings, onSave });
+  const input = view.getByLabelText("Local port");
+  expect(input.hasAttribute("aria-invalid")).toBe(false);
+  expect(input.hasAttribute("aria-describedby")).toBe(false);
+  await fireEvent.input(input, { target: { value: String(port) } });
+  await submitPort(view, method);
+  const alert = await view.findByRole("alert");
+  expect(alert.textContent).toBe("Choose port 80, or a port between 1024 and 65535.");
+  expect(alert.classList.contains("err")).toBe(true);
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(alert.id).not.toBe("");
+  expect(input.getAttribute("aria-describedby")).toBe(alert.id);
+  expect(view.queryByText(portHint)).toBeNull();
+  expect(onSave).not.toHaveBeenCalled();
+  await fireEvent.input(input, { target: { value: "9000" } });
+  expect(view.queryByRole("alert")).toBeNull();
+  expect(input.hasAttribute("aria-invalid")).toBe(false);
+  expect(input.hasAttribute("aria-describedby")).toBe(false);
+  expect(view.getByText(portHint)).toBeTruthy();
+});
+
+test.each(["Apply", "Enter"] as const)("%s announces a save failure and clears it on retry and edit", async (method) => {
+  let resolve!: (value: string | null) => void;
+  const view = render(SettingsView, { settings, onSave: () => new Promise<string | null>((r) => { resolve = r; }) });
+  const input = view.getByLabelText("Local port");
+  await fireEvent.input(input, { target: { value: "9000" } });
+  await submitPort(view, method);
+  await act(() => resolve("Port 9000 is already in use."));
+  const alert = await view.findByRole("alert");
+  expect(alert.textContent).toBe("Port 9000 is already in use.");
+  expect(alert.classList.contains("err")).toBe(true);
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(alert.id).not.toBe("");
+  expect(input.getAttribute("aria-describedby")).toBe(alert.id);
+  expect(view.queryByText(portHint)).toBeNull();
+  await submitPort(view, method);
+  expect(view.queryByRole("alert")).toBeNull();
+  expect(input.hasAttribute("aria-invalid")).toBe(false);
+  expect(input.hasAttribute("aria-describedby")).toBe(false);
+  await act(() => resolve("Port 9000 is already in use."));
+  expect(await view.findByRole("alert")).not.toBe(alert);
+  await fireEvent.input(input, { target: { value: "9001" } });
+  expect(view.queryByRole("alert")).toBeNull();
+  expect(input.hasAttribute("aria-invalid")).toBe(false);
+  expect(input.hasAttribute("aria-describedby")).toBe(false);
+  expect(view.getByText(portHint)).toBeTruthy();
+});
+
+test.each(["Apply", "Enter"] as const)("%s announces success in the already mounted port status", async (method) => {
+  const view = render(SettingsView, { settings, onSave: async () => null });
+  const input = view.getByLabelText("Local port");
+  const field = within(input.closest(".field") as HTMLElement);
+  const status = field.getByRole("status");
+  expect(status.textContent).toBe("");
+  await fireEvent.input(input, { target: { value: "9000" } });
+  await submitPort(view, method);
+  expect(field.getByRole("status")).toBe(status);
+  expect(status.textContent).toBe("Now on 9000. Update the URL in your OBS Browser Source and, if connected, the Spotify redirect URI.");
+  expect(status.classList.contains("err")).toBe(false);
+  expect(view.queryByRole("alert")).toBeNull();
+  expect(input.hasAttribute("aria-invalid")).toBe(false);
+  expect(input.hasAttribute("aria-describedby")).toBe(false);
+  expect(view.queryByText(portHint)).toBeNull();
+  await fireEvent.input(input, { target: { value: "9001" } });
+  expect(field.getByRole("status")).toBe(status);
+  expect(status.textContent).toBe("");
+  expect(view.getByText(portHint)).toBeTruthy();
+});
+
+test.each([null, "Port 9000 is already in use."])("a stale port save returning %s cannot replace a newer validation error", async (result) => {
+  let resolve!: (value: string | null) => void;
+  const view = render(SettingsView, { settings, onSave: () => new Promise<string | null>((r) => { resolve = r; }) });
+  const input = view.getByLabelText("Local port");
+  await fireEvent.input(input, { target: { value: "9000" } });
+  await submitPort(view, "Apply");
+  await fireEvent.input(input, { target: { value: "100" } });
+  await submitPort(view, "Enter");
+  await act(() => resolve(result));
+  expect(view.getByRole("alert").textContent).toBe("Choose port 80, or a port between 1024 and 65535.");
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(view.queryByText(/Now on 9000/)).toBeNull();
 });
 
 test.each([
@@ -164,20 +258,21 @@ test("the latest action message lasts two seconds and is a live status", async (
   vi.useFakeTimers();
   vi.spyOn(api, "openLyricsFolder").mockResolvedValue(undefined);
   vi.spyOn(api, "clearCache").mockResolvedValue(undefined);
-  const { getByRole, queryByRole } = render(SettingsView, { settings, onSave: async () => null });
+  const { getByRole, getByText } = render(SettingsView, { settings, onSave: async () => null });
   await fireEvent.click(getByRole("button", { name: /Open lyrics folder/ }));
-  expect(getByRole("status").textContent).toBe("Opened");
+  const status = getByText("Opened");
+  expect(status.getAttribute("role")).toBe("status");
   await vi.advanceTimersByTimeAsync(1000);
   await fireEvent.click(getByRole("button", { name: /Clear lyrics cache/ }));
   await vi.advanceTimersByTimeAsync(1000);
   await tick();
-  expect(getByRole("status").textContent).toBe("Cache cleared");
+  expect(status.textContent).toBe("Cache cleared");
   await vi.advanceTimersByTimeAsync(999);
   await tick();
-  expect(getByRole("status").textContent).toBe("Cache cleared");
+  expect(status.textContent).toBe("Cache cleared");
   await vi.advanceTimersByTimeAsync(1);
   await tick();
-  expect(queryByRole("status")?.textContent ?? "").toBe("");
+  expect(status.textContent).toBe("");
 });
 
 test("destroy clears the toast timer", async () => {
@@ -196,10 +291,10 @@ test("a stale action cannot replace the latest message", async () => {
   let resolve!: () => void;
   vi.spyOn(api, "openLyricsFolder").mockImplementation(() => new Promise<void>((r) => { resolve = r; }));
   vi.spyOn(api, "clearCache").mockResolvedValue(undefined);
-  const { getByRole } = render(SettingsView, { settings, onSave: async () => null });
+  const { getByRole, getByText } = render(SettingsView, { settings, onSave: async () => null });
   await fireEvent.click(getByRole("button", { name: /Open lyrics folder/ }));
   await fireEvent.click(getByRole("button", { name: /Clear lyrics cache/ }));
   resolve();
   await tick();
-  expect(getByRole("status").textContent).toBe("Cache cleared");
+  expect(getByText("Cache cleared").getAttribute("role")).toBe("status");
 });
