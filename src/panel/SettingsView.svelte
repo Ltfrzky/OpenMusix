@@ -18,7 +18,8 @@
   let portInput: HTMLInputElement | undefined = $state();
   let portRevision = 0;
   let portDirty = false;
-  let portNote: string | null = $state(null);
+  let portError: string | null = $state(null);
+  let portSuccess: string | null = $state(null);
   let hotkeyError: string | null = $state(null);
   type HotkeyField = "hotkey" | "nudgeEarlierHotkey" | "nudgeLaterHotkey";
   const hotkeys: { field: HotkeyField; label: string }[] = [
@@ -55,15 +56,19 @@
   async function applyPort() {
     const p = Math.round(portDraft);
     if (!((p === 80 || p >= 1024) && p <= 65535)) {
-      portNote = "Choose port 80, or a port between 1024 and 65535.";
+      portSuccess = null;
+      portError = "Choose port 80, or a port between 1024 and 65535.";
       return;
     }
     if (p === settings.port) return;
     const revision = ++portRevision;
+    portError = null;
+    portSuccess = null;
     const e = await onSave({ port: p });
     if (revision !== portRevision) return;
     if (!e) portDirty = false;
-    portNote = e ?? `Now on ${p}. Update the URL in your OBS Browser Source and, if connected, the Spotify redirect URI.`;
+    portError = e;
+    portSuccess = e ? null : `Now on ${p}. Update the URL in your OBS Browser Source and, if connected, the Spotify redirect URI.`;
   }
 
   function keyName(e: KeyboardEvent): string | null {
@@ -126,10 +131,17 @@
     <div class="field">
       <label for="port">Local port</label>
       <div class="inline port">
-        <input id="port" type="number" min="1" max="65535" bind:value={portDraft} bind:this={portInput} oninput={() => { portDirty = true; portNote = null; portRevision++; }} onkeydown={(e) => e.key === "Enter" && applyPort()} />
+        <input id="port" type="number" min="1" max="65535" bind:value={portDraft} bind:this={portInput} aria-invalid={portError ? "true" : undefined} aria-describedby={portError ? "port-error" : undefined} oninput={() => { portDirty = true; portError = null; portSuccess = null; portRevision++; }} onkeydown={(e) => e.key === "Enter" && applyPort()} />
         <button class="btn" onclick={applyPort} disabled={portDraft === settings.port}>Apply</button>
       </div>
-      <p class="hint">{portNote ?? "OBS and the Spotify redirect use this port. Default 7878."}</p>
+      <div class="hint">
+        <span role="status">{portSuccess ?? ""}</span>
+        {#if portError}
+          <p id="port-error" class="hint err" role="alert">{portError}</p>
+        {:else if !portSuccess}
+          <p class="hint">OBS and the Spotify redirect use this port. Default 7878.</p>
+        {/if}
+      </div>
     </div>
     {#each hotkeys as h (h.field)}
       <div class="field">
