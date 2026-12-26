@@ -925,7 +925,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut m = installed_manager(d.path().join("packs")).await;
         m.hooks.before_remove = Some(|m| {
-            let mut install = Box::pin(m.install(RomanLang::Zh, |_| {}));
+            let mut install = std::pin::pin!(m.install(RomanLang::Zh, |_| {}));
             assert!(matches!(install.as_mut().poll(&mut Context::from_waker(Waker::noop())),
                 Poll::Ready(Err(PackError::Busy))));
         });
