@@ -1,5 +1,5 @@
 //! Linux media source: polls MPRIS players on the session D-Bus.
-use super::mpris_parse::{art_location, mime_for_path, snapshot, track_id, ArtLocation, MprisState};
+use super::mpris_parse::{art_location, mime_for_path, next_art_request, snapshot, ArtLocation, ArtRequest, MprisState};
 use super::system::{art_from_bytes, changed_beyond_drift, fetch_http_art, now_unix_ms, pick_session, SessionInfo, MAX_ART_BYTES, RESCAN_INTERVAL};
 use super::{PlaybackEvent, SourceSnapshot};
 use crate::hub::{Art, Hub};
@@ -66,7 +66,7 @@ fn run(tx: mpsc::Sender<PlaybackEvent>, hub: Arc<Hub>) {
         }
     };
     let mut current_bus: Option<String> = None;
-    let mut last_track_id = String::new();
+    let mut last_art: Option<ArtRequest> = None;
     let mut last_sent: Option<Option<SourceSnapshot>> = None;
     loop {
         let players = finder.find_all().unwrap_or_else(|e| {
@@ -87,16 +87,15 @@ fn run(tx: mpsc::Sender<PlaybackEvent>, hub: Arc<Hub>) {
         current_bus = chosen.map(|i| infos[i].app_id.clone());
 
         let snap = chosen.and_then(|i| states[i].as_ref()).and_then(|st| {
-            let id = track_id(st);
-            if id != last_track_id {
-                last_track_id = id;
-                hub.set_art(st.art_url.as_deref().and_then(fetch_art));
+            if let Some(req) = next_art_request(last_art.as_ref(), st) {
+                hub.set_art(req.url.as_deref().and_then(fetch_art));
+                last_art = Some(req);
             }
             let art_url = hub.current_art_key().map(|k| format!("/art/{k}"));
             snapshot(st, art_url, now_unix_ms())
         });
         if snap.is_none() {
-            last_track_id.clear();
+            last_art = None;
             hub.set_art(None);
         }
         // Position moves every poll while playing; only send when something other than the
