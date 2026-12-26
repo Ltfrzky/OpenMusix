@@ -8,7 +8,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use url::Url;
 
 pub const SCOPES: &str = "user-read-currently-playing user-read-playback-state";
@@ -83,6 +83,7 @@ pub struct SpotifyAuth {
     pending: Mutex<Option<Pending>>,
     access: Mutex<Option<Access>>,
     connected: watch::Sender<bool>,
+    failures: broadcast::Sender<String>,
 }
 
 fn keyring_entry_for(user: &str) -> Result<keyring::Entry, AuthError> {
@@ -119,6 +120,7 @@ impl SpotifyAuth {
             pending: Mutex::new(None),
             access: Mutex::new(None),
             connected: watch::Sender::new(connected),
+            failures: broadcast::Sender::new(4),
         }
     }
 
@@ -129,6 +131,11 @@ impl SpotifyAuth {
     #[cfg(test)]
     pub fn force_connected(&self) {
         self.connected.send_replace(true);
+    }
+
+    /// Why pending logins failed, in words fit for the panel.
+    pub fn watch_failures(&self) -> broadcast::Receiver<String> {
+        self.failures.subscribe()
     }
 
     pub fn has_pending(&self) -> bool {
@@ -212,6 +219,12 @@ impl SpotifyAuth {
         Ok(t.access_token)
     }
 
+    /// Tell the panel a login failed, unless a newer login or a disconnect superseded it.
+    fn report_failure(&self, expected: u64, reason: &str) {
+        let generation = self.generation();
+        if *generation == expected { let _ = self.failures.send(reason.to_string()); }
+    }
+
     /// Cached access token, refreshed 60 s before expiry. A revoked grant disconnects.
     pub async fn access_token(&self, client_id: &str) -> Result<String, AuthError> {
         let expected = *self.generation();
@@ -238,9 +251,6 @@ impl SpotifyAuth {
     }
 
     pub(crate) async fn finish(&self, code: Option<String>, state: Option<String>, error: Option<String>) -> String {
-        if let Some(e) = error {
-            return page("Spotify was not connected", &format!("Spotify said: {e}. You can close this tab."));
-        }
         // Peek before taking: a forged callback (wrong state) must not cancel the real login.
         let (p, expected) = {
             let generation = self.generation();
@@ -257,7 +267,18 @@ impl SpotifyAuth {
                 Some(_) => (guard.take().expect("checked above"), *generation),
             }
         };
-        let Some(code) = code else { return page("Spotify was not connected", "No authorization code was returned.") };
+        if let Some(e) = error {
+            self.report_failure(expected, if e == "access_denied" {
+                "Access was denied on Spotify's page."
+            } else {
+                "Spotify reported an error."
+            });
+            return page("Spotify was not connected", &format!("Spotify said: {e}. You can close this tab."));
+        }
+        let Some(code) = code else {
+            self.report_failure(expected, "Spotify returned no authorization code.");
+            return page("Spotify was not connected", "No authorization code was returned.");
+        };
         let redirect = redirect_uri(p.port);
         let form = [
             ("grant_type", "authorization_code"),
@@ -266,12 +287,16 @@ impl SpotifyAuth {
             ("client_id", p.client_id.as_str()),
             ("code_verifier", p.verifier.as_str()),
         ];
-        match self.token_request(&form).await.and_then(|t| self.store(t, expected, true)) {
-            Ok(_) => {
-                page("Spotify connected", "You can close this tab and go back to OpenMusix.")
-            }
-            Err(e) => page("Spotify was not connected", &e.to_string()),
-        }
+        // The panel gets a fixed sentence: errors here can carry the token endpoint's reply.
+        let (error, reason) = match self.token_request(&form).await {
+            Err(e) => (e, "The sign-in could not be completed. Check the Client ID and your connection."),
+            Ok(t) => match self.store(t, expected, true) {
+                Ok(_) => return page("Spotify connected", "You can close this tab and go back to OpenMusix."),
+                Err(e) => (e, "The login could not be saved to your system's credential store."),
+            },
+        };
+        self.report_failure(expected, reason);
+        page("Spotify was not connected", &error.to_string())
     }
 }
 
@@ -345,7 +370,9 @@ mod tests {
     }
     #[tokio::test] async fn callback_page_escapes_html() {
         let a = SpotifyAuth::with_keyring_user("test-escape");
-        let html = a.finish(None, None, Some("<script>alert(1)</script>".into())).await;
+        let url = a.begin("cid", 7878);
+        let state = url.query_pairs().find(|(key, _)| key == "state").unwrap().1.into_owned();
+        let html = a.finish(None, Some(state), Some("<script>alert(1)</script>".into())).await;
         assert!(!html.contains("<script>"));
         assert!(html.contains("&lt;script&gt;"));
     }
@@ -355,6 +382,119 @@ mod tests {
         let html = a.finish(Some("code".into()), Some("wrong".into()), None).await;
         assert!(html.contains("match"));
         assert!(a.has_pending(), "a forged callback must not cancel the real login");
+    }
+
+    /// An auth whose token endpoint is a mock, serving its callback on a real local server.
+    struct Callback {
+        auth: std::sync::Arc<SpotifyAuth>,
+        failures: tokio::sync::broadcast::Receiver<String>,
+        token: wiremock::MockServer,
+        port: u16,
+        state: String,
+        _server: crate::server::Shutdown,
+    }
+
+    async fn callback(user: &str, response: wiremock::ResponseTemplate) -> Callback {
+        use wiremock::{Mock, MockServer, matchers::method};
+        let token = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(response).mount(&token).await;
+        let mut auth = SpotifyAuth::with_keyring_user(user);
+        auth.token_url = token.uri();
+        let auth = std::sync::Arc::new(auth);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = crate::server::start_on(listener, std::sync::Arc::new(crate::hub::Hub::new(Default::default())), auth.clone());
+        let failures = auth.watch_failures();
+        let url = auth.begin("cid", port);
+        let state = url.query_pairs().find(|(key, _)| key == "state").unwrap().1.into_owned();
+        Callback { auth, failures, token, port, state, _server: server }
+    }
+
+    impl Callback {
+        async fn get(&self, query: &str) -> String {
+            let url = format!("http://127.0.0.1:{}/spotify/callback?{query}", self.port);
+            reqwest::get(url).await.unwrap().text().await.unwrap()
+        }
+    }
+
+    fn ok_token(refresh: Option<&str>) -> wiremock::ResponseTemplate {
+        wiremock::ResponseTemplate::new(200)
+            .set_body_json(serde_json::json!({"access_token":"access", "expires_in":3600, "refresh_token":refresh}))
+    }
+
+    #[tokio::test] async fn denied_login_is_reported_once() {
+        let mut c = callback("test-denied", ok_token(None)).await;
+        let query = format!("error=access_denied&state={}", c.state);
+        assert!(c.get(&query).await.contains("not connected"));
+        assert!(c.failures.try_recv().unwrap().contains("denied"));
+        assert!(!c.auth.has_pending());
+        assert!(c.get(&query).await.contains("Link expired"));
+        assert!(c.failures.try_recv().is_err());
+    }
+
+    #[tokio::test] async fn missing_code_and_other_errors_are_reported() {
+        let mut c = callback("test-no-code", ok_token(None)).await;
+        c.get(&format!("state={}", c.state)).await;
+        assert!(c.failures.try_recv().unwrap().contains("authorization code"));
+        let url = c.auth.begin("cid", c.port);
+        let state = url.query_pairs().find(|(key, _)| key == "state").unwrap().1.into_owned();
+        c.get(&format!("error=server_error&state={state}")).await;
+        assert!(c.failures.try_recv().unwrap().contains("reported an error"));
+    }
+
+    #[tokio::test] async fn failed_exchange_is_reported_without_the_response_body() {
+        for (user, body) in [("test-exchange", "secret-body"), ("test-exchange-grant", "invalid_grant secret-body")] {
+            let mut c = callback(user, wiremock::ResponseTemplate::new(400).set_body_string(body)).await;
+            c.get(&format!("code=secret-code&state={}", c.state)).await;
+            let reason = c.failures.try_recv().unwrap();
+            assert!(reason.contains("Client ID"), "{reason}");
+            assert!(!reason.contains("secret"), "{reason}");
+            assert!(!c.auth.is_connected());
+        }
+    }
+
+    #[tokio::test] async fn forged_or_missing_state_changes_nothing() {
+        let mut c = callback("test-forged", ok_token(None)).await;
+        for query in ["error=access_denied", "error=access_denied&state=wrong", "code=x&state=wrong", "code=x", ""] {
+            assert!(c.get(query).await.contains("match"), "{query}");
+        }
+        assert!(c.auth.has_pending());
+        assert!(c.failures.try_recv().is_err());
+        assert!(c.token.received_requests().await.unwrap().is_empty());
+        c.auth.disconnect();
+        c.get(&format!("error=access_denied&state={}", c.state)).await;
+        assert!(c.failures.try_recv().is_err(), "no pending login, no event");
+    }
+
+    #[tokio::test] async fn superseded_attempt_is_not_reported() {
+        for (user, disconnect) in [("test-superseded-begin", false), ("test-superseded-disconnect", true)] {
+            let response = wiremock::ResponseTemplate::new(500).set_delay(Duration::from_millis(200));
+            let mut c = callback(user, response).await;
+            let query = format!("code=x&state={}", c.state);
+            tokio::join!(c.get(&query), async {
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    while c.token.received_requests().await.unwrap().is_empty() { tokio::task::yield_now().await; }
+                }).await.unwrap();
+                if disconnect { c.auth.disconnect(); } else { c.auth.begin("cid", c.port); }
+            });
+            assert!(c.failures.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test] async fn successful_login_reports_no_failure() {
+        let mut c = callback("test-success", ok_token(None)).await;
+        assert!(c.get(&format!("code=x&state={}", c.state)).await.contains("Spotify connected"));
+        assert!(c.auth.is_connected());
+        assert!(c.failures.try_recv().is_err());
+    }
+
+    /// Credential Manager rejects secrets over 2560 bytes, which stands in for a failed store.
+    #[cfg(windows)]
+    #[tokio::test] async fn failed_credential_store_is_reported() {
+        let mut c = callback("test-store-failure", ok_token(Some(&"r".repeat(5000)))).await;
+        c.get(&format!("code=x&state={}", c.state)).await;
+        assert!(c.failures.try_recv().unwrap().contains("could not be saved"));
+        assert!(!c.auth.is_connected());
     }
     #[test] fn authorize_url_uses_loopback_ip() {
         let u = authorize_url("cid", 7878, "ch", "st");
