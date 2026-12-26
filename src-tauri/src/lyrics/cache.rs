@@ -40,18 +40,22 @@ pub struct LyricsCache {
 struct State {
     epoch: u64,
     invalidations: HashMap<String, u64>,
+    next_sequence: u64,
+    last_writes: HashMap<String, u64>,
 }
 
-/// Captured before a lookup; only invalidation of its key or a clear revokes it.
+/// Captured before a lookup; invalidation, clear, or a newer successful write revokes it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct CacheToken {
     epoch: u64,
     invalidations: u64,
+    sequence: u64,
 }
 
 impl State {
-    fn token(&self, key: &str) -> CacheToken {
-        CacheToken { epoch: self.epoch, invalidations: self.invalidations.get(key).copied().unwrap_or(0) }
+    fn token(&mut self, key: &str) -> CacheToken {
+        self.next_sequence += 1;
+        CacheToken { epoch: self.epoch, invalidations: self.invalidations.get(key).copied().unwrap_or(0), sequence: self.next_sequence }
     }
 }
 
@@ -129,11 +133,13 @@ impl LyricsCache {
         self.put_if_valid(key, self.token(key), r, duration_ms, now);
     }
 
-    /// Check and write under the same lock so an invalidated lookup cannot restore old lyrics.
+    /// Check and write under the same lock so invalidated or older lookups cannot restore old lyrics.
     /// Best effort: failures are logged and ignored (the cache is an optimisation).
     pub(super) fn put_if_valid(&self, key: &str, token: CacheToken, r: &LyricsResult, duration_ms: Option<u64>, now: SystemTime) {
-        let state = self.mutation.lock().expect("lyrics cache mutation lock");
-        if state.token(key) != token { return; }
+        let mut state = self.mutation.lock().expect("lyrics cache mutation lock");
+        if state.epoch != token.epoch
+            || state.invalidations.get(key).copied().unwrap_or(0) != token.invalidations
+            || state.last_writes.get(key).is_some_and(|&sequence| sequence > token.sequence) { return; }
         let write = || -> std::io::Result<()> {
             std::fs::create_dir_all(&self.dir)?;
             let path = self.path(key);
@@ -144,6 +150,8 @@ impl LyricsCache {
         };
         if let Err(e) = write() {
             tracing::warn!("lyrics cache write failed: {e}");
+        } else {
+            state.last_writes.insert(key.to_owned(), token.sequence);
         }
     }
 
@@ -151,6 +159,7 @@ impl LyricsCache {
         let mut state = self.mutation.lock().expect("lyrics cache mutation lock");
         // Revoke in-flight writes even if removing the file fails.
         *state.invalidations.entry(key.to_owned()).or_default() += 1;
+        state.last_writes.remove(key);
         match std::fs::remove_file(self.path(key)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -161,6 +170,7 @@ impl LyricsCache {
         let mut state = self.mutation.lock().expect("lyrics cache mutation lock");
         state.epoch += 1;
         state.invalidations.clear();
+        state.last_writes.clear();
         match std::fs::remove_dir_all(&self.dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -258,5 +268,17 @@ mod tests {
         let d = tempfile::tempdir().unwrap(); let c = LyricsCache::new(d.path().join("sub"));
         c.put("k", &LyricsResult::NotFound, None, t0()); c.clear().unwrap();
         assert!(c.get("k", None, t0()).is_none());
+    }
+    #[test] fn failed_newer_write_allows_older_write() {
+        let d = tempfile::tempdir().unwrap(); let c = LyricsCache::new(d.path().join("cache"));
+        let old = c.token("k");
+        let newer = c.token("k");
+        // A file at the cache directory path makes the later write fail deterministically.
+        std::fs::write(&c.dir, "blocked").unwrap();
+        c.put_if_valid("k", newer, &LyricsResult::NotFound, Some(210_000), t0());
+        std::fs::remove_file(&c.dir).unwrap();
+        let result = LyricsResult::PlainOnly("old".into());
+        c.put_if_valid("k", old, &result, Some(200_000), t0());
+        assert_eq!(c.get("k", Some(200_000), t0()), Some(result));
     }
 }
