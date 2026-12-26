@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render } from "@testing-library/svelte";
 import type { Settings } from "../lib/types";
 import { PRESETS } from "../lib/presets";
 import SpotifySetup from "./SpotifySetup.svelte";
-import { api, onSpotifyStatus } from "./api";
+import { api, onSpotifyError, onSpotifyStatus } from "./api";
 import { tick } from "svelte";
 
 vi.mock("./api", () => ({
@@ -14,6 +14,7 @@ vi.mock("./api", () => ({
     spotifyDisconnect: vi.fn(async () => {}),
   },
   onSpotifyStatus: vi.fn(async () => () => {}),
+  onSpotifyError: vi.fn(async () => () => {}),
 }));
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 const settings: Settings = {
@@ -100,6 +101,39 @@ test("unmount clears both waiting and copied timeouts", async () => {
   } finally {
     Reflect.deleteProperty(navigator, "clipboard");
   }
+});
+
+const reason = "Access was denied on Spotify's page.";
+const failureMessage = `Spotify was not connected. ${reason}`;
+const receiveFailure = () => vi.mocked(onSpotifyError).mock.calls.at(-1)![0](reason);
+
+test("a login failure ends the wait at once and says why", async () => {
+  const view = await startWaiting();
+  receiveFailure();
+  await tick();
+  expect((view.getByRole("button", { name: "Connect" }) as HTMLButtonElement).disabled).toBe(false);
+  expect(view.getByRole("alert").textContent).toBe(failureMessage);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a login failure after Cancel is ignored", async () => {
+  const view = await startWaiting();
+  await fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+  receiveFailure();
+  await tick();
+  expect(view.queryByRole("alert")).toBeNull();
+});
+
+test("an earlier attempt's failure does not end an attempt that is still starting", async () => {
+  const view = await startWaiting();
+  await fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+  vi.mocked(api.spotifyConnect).mockImplementationOnce(() => new Promise<void>(() => {}));
+  await fireEvent.click(view.getByRole("button", { name: "Connect" }));
+  receiveFailure();
+  await tick();
+  expect(view.queryByRole("alert")).toBeNull();
+  expect(view.getByRole("button", { name: "Waiting for browser…" })).toBeTruthy();
 });
 
 test.each(["status", "unmount"])("late connect response cannot restart waiting after %s", async (action) => {

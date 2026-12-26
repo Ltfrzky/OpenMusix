@@ -43,6 +43,10 @@ export function onSpotifyStatus(cb: (connected: boolean) => void): Promise<Unlis
   return listen<boolean>("spotify-status", (e) => cb(e.payload));
 }
 
+export function onSpotifyError(cb: (reason: string) => void): Promise<UnlistenFn> {
+  return listen<string>("spotify-error", (e) => cb(e.payload));
+}
+
 export function onSnapshot(cb: (s: Snapshot) => void): Promise<UnlistenFn> {
   return listen<Snapshot>("snapshot", (e) => cb(e.payload));
 }
