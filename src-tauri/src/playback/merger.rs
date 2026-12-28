@@ -4,6 +4,8 @@ use crate::lyrics::matching::artists_overlap;
 use crate::model::{NowPlaying, Source};
 use crate::normalize::{clean_artist, clean_title, match_key, track_key};
 
+const DURATION_TOLERANCE_MS: u64 = 3000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Merged {
     pub now: Option<NowPlaying>,
@@ -25,6 +27,10 @@ pub fn merge(win: Option<&SourceSnapshot>, sp: Option<&SourceSnapshot>) -> Merge
     let sp_playing = sp.filter(|s| s.is_playing);
     if let Some(w) = win.filter(|w| w.is_playing) {
         if let Some(s) = sp_playing.filter(|s| {
+            match (s.track.duration_ms, w.track.duration_ms) {
+                (Some(a), Some(b)) if a.abs_diff(b) > DURATION_TOLERANCE_MS => return false,
+                _ => {}
+            }
             track_key(&s.track) == track_key(&w.track)
                 || (match_key(&clean_title(&s.track.title, &s.track.artist))
                     == match_key(&clean_title(&w.track.title, &w.track.artist))
@@ -72,6 +78,52 @@ mod tests {
         assert_eq!(n.position_ms, 61_000); assert_eq!(n.source, Source::Spotify);
         assert_eq!(n.track.duration_ms, Some(200_000)); assert_eq!(n.track.art_url.as_deref(), Some("https://i.scdn.co/x"));
         assert_eq!(n.track.title, "S"); assert!(m.spotify_used);
+    }
+    #[test] fn pc_wins_on_conflicting_durations_with_equal_keys() {
+        let mut pc = snap("Song", true, 5, Some(240_000)); pc.track.art_url = Some("pc-art".into());
+        let mut sp = snap("Song", true, 10, Some(200_000)); sp.track.art_url = Some("spotify-art".into());
+        sp.sampled_at = 2000;
+        assert_eq!(track_key(&pc.track), track_key(&sp.track));
+        let m = merge(Some(&pc), Some(&sp));
+        assert_eq!(m.now.unwrap(), from(&pc, Source::System)); assert!(!m.spotify_used);
+    }
+    #[test] fn pc_wins_on_conflicting_durations_with_cleaned_title_and_overlapping_artist() {
+        let pc = snap("Song (Official Video)", true, 5, Some(240_000));
+        let mut sp = snap("Song - Remastered", true, 10, Some(200_000)); sp.track.artist = "A, B".into();
+        assert_ne!(track_key(&pc.track), track_key(&sp.track));
+        let m = merge(Some(&pc), Some(&sp));
+        assert_eq!(m.now.unwrap(), from(&pc, Source::System)); assert!(!m.spotify_used);
+    }
+    #[test] fn spotify_refinement_duration_boundary() {
+        for artist in ["A", "A, B"] {
+            for (duration, refines) in [(203_000, true), (203_001, false), (197_000, true), (196_999, false)] {
+                let pc = snap("Song", true, 5, Some(200_000));
+                let mut sp = snap("Song", true, 10, Some(duration)); sp.track.artist = artist.into();
+                let m = merge(Some(&pc), Some(&sp));
+                assert_eq!(m.spotify_used, refines, "{artist} / {duration}");
+                if refines {
+                    let n = m.now.unwrap(); assert_eq!(n.source, Source::Spotify);
+                    assert_eq!(n.position_ms, sp.position_ms); assert_eq!(n.track.duration_ms, Some(duration));
+                } else {
+                    assert_eq!(m.now.unwrap(), from(&pc, Source::System));
+                }
+            }
+        }
+    }
+    #[test] fn spotify_refines_with_unknown_duration() {
+        for (pc_dur, sp_dur) in [(Some(200_000), None), (None, Some(200_000)), (None, None)] {
+            let pc = snap("Song", true, 5, pc_dur); let sp = snap("Song", true, 10, sp_dur);
+            let m = merge(Some(&pc), Some(&sp)); let n = m.now.unwrap();
+            assert_eq!(n.source, Source::Spotify); assert!(m.spotify_used);
+            assert_eq!(n.position_ms, sp.position_ms); assert_eq!(n.track.duration_ms, sp_dur.or(pc_dur));
+        }
+    }
+    #[test] fn spotify_when_pc_paused_or_idle_despite_conflicting_duration() {
+        let pc = snap("Song", false, 5, Some(240_000)); let sp = snap("Song", true, 10, Some(200_000));
+        for win in [Some(&pc), None] {
+            let m = merge(win, Some(&sp));
+            assert_eq!(m.now.unwrap(), from(&sp, Source::Spotify)); assert!(m.spotify_used);
+        }
     }
     #[test] fn pc_wins_on_different_track() {
         let m = merge(Some(&snap("A", true, 0, None)), Some(&snap("B", true, 0, None)));
