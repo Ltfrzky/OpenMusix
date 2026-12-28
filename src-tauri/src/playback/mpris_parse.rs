@@ -34,7 +34,7 @@ fn non_empty(s: &Option<String>) -> Option<String> {
     s.as_ref().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
-/// Identity of the playing item; art is re-read only when it changes.
+/// Identity of the playing item.
 pub fn track_id(st: &MprisState) -> String {
     format!(
         "{}\u{1f}{}\u{1f}{}",
@@ -42,6 +42,26 @@ pub fn track_id(st: &MprisState) -> String {
         st.artists.join(", "),
         st.album.as_deref().unwrap_or_default()
     )
+}
+
+/// The last art load: which item it was for and the URL the player gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtRequest {
+    track_id: String,
+    pub url: Option<String>,
+}
+
+/// The art load this poll calls for, if any: a new item, or a new non-empty URL for the same
+/// item (players may publish it after the title). Pass the last returned request back in, and
+/// forget it when idle. Failed loads are not retried, and a URL that vanishes is ignored.
+pub fn next_art_request(last: Option<&ArtRequest>, st: &MprisState) -> Option<ArtRequest> {
+    non_empty(&st.title)?;
+    let id = track_id(st);
+    let url = non_empty(&st.art_url);
+    if last.is_some_and(|l| l.track_id == id && (url.is_none() || l.url == url)) {
+        return None;
+    }
+    Some(ArtRequest { track_id: id, url })
 }
 
 /// `None` when the player has no title (idle, or between tracks).
@@ -162,6 +182,55 @@ mod tests {
         assert_eq!(track_id(&a), track_id(&b));
         b.title = Some("Other".into());
         assert_ne!(track_id(&a), track_id(&b));
+    }
+
+    /// Feed successive polls of one player; returns the URL of each art load (`None` = clear).
+    fn art_loads(polls: &[(&str, Option<&str>)]) -> Vec<Option<String>> {
+        let mut last = None;
+        let mut loads = Vec::new();
+        for &(title, url) in polls {
+            let mut p = st();
+            p.title = Some(title.into());
+            p.art_url = url.map(String::from);
+            if let Some(req) = next_art_request(last.as_ref(), &p) {
+                loads.push(req.url.clone());
+                last = Some(req);
+            }
+        }
+        loads
+    }
+
+    fn url(u: &str) -> Option<String> {
+        Some(u.into())
+    }
+
+    #[test]
+    fn late_art_url_is_loaded_once() {
+        let loads = art_loads(&[("S", None), ("S", None), ("S", Some("a")), ("S", Some("a"))]);
+        assert_eq!(loads, [None, url("a")]);
+    }
+
+    #[test]
+    fn changed_art_url_is_loaded() {
+        let loads = art_loads(&[("S", Some("a")), ("S", Some("b")), ("S", Some("b"))]);
+        assert_eq!(loads, [url("a"), url("b")]);
+    }
+
+    #[test]
+    fn briefly_missing_art_url_keeps_the_cover() {
+        let loads = art_loads(&[("S", Some("a")), ("S", None), ("S", Some("  ")), ("S", Some("a"))]);
+        assert_eq!(loads, [url("a")]);
+    }
+
+    #[test]
+    fn track_change_always_reloads_art() {
+        let loads = art_loads(&[("S", Some("a")), ("T", Some("a")), ("U", None), ("U", Some(""))]);
+        assert_eq!(loads, [url("a"), url("a"), None]);
+    }
+
+    #[test]
+    fn no_art_load_without_a_title() {
+        assert_eq!(art_loads(&[(" ", Some("a")), ("", Some("a"))]), Vec::<Option<String>>::new());
     }
 
     #[test]
