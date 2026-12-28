@@ -134,13 +134,21 @@ mod tests {
                         while !request.ends_with(b"\r\n\r\n") {
                             request.push(socket.read_u8().await.unwrap());
                         }
-                        assert!(request.starts_with(b"GET /api/get?"));
-                        let (release, response) = tokio::sync::oneshot::channel();
+                        let request = String::from_utf8(request).unwrap();
+                        let target = request.split_whitespace().nth(1).unwrap();
+                        let url = Url::parse(&format!("http://localhost{target}")).unwrap();
+                        let search = url.path() == "/api/search";
+                        assert!(search || url.path() == "/api/get");
+                        let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+                        let duration = params.get("duration").map(|value| value.parse::<f64>().unwrap()).unwrap_or(200.0);
+                        let (release, response) = tokio::sync::oneshot::channel::<&'static str>();
                         if tx.send(release).is_err() { return; }
                         let Ok(text) = response.await else { return; };
-                        let body = serde_json::json!({"id":1,"trackName":"Song","artistName":"Artist",
-                            "duration":200.0,"instrumental":false,"plainLyrics":text,
-                            "syncedLyrics":format!("[00:01.00]{text}")}).to_string();
+                        // Empty text represents an instrumental exact match, which still needs a search.
+                        let record = serde_json::json!({"id":1,"trackName":params["track_name"],"artistName":params["artist_name"],
+                            "duration":duration,"instrumental":text.is_empty(),"plainLyrics":text,
+                            "syncedLyrics":if text.is_empty() { None } else { Some(format!("[00:01.00]{text}")) }});
+                        let body = if search { serde_json::json!([record]) } else { record }.to_string();
                         let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                         socket.write_all(response.as_bytes()).await.unwrap();
                     });
@@ -154,11 +162,14 @@ mod tests {
         }
 
         async fn assert_cached(&mut self, service: &LyricsService, expected: LyricsResult) {
-            let track = song();
+            self.assert_cached_for(service, &song(), expected).await;
+        }
+
+        async fn assert_cached_for(&mut self, service: &LyricsService, track: &Track, expected: LyricsResult) {
             tokio::select! {
                 biased;
                 _ = self.requests.recv() => panic!("cache-backed resolve made another network request"),
-                result = service.resolve(&track) => assert_eq!(result, Ok(expected)),
+                result = service.resolve(track) => assert_eq!(result, Ok(expected)),
             }
             assert!(self.requests.try_recv().is_err());
         }
@@ -170,6 +181,94 @@ mod tests {
 
     fn synced(text: &str) -> LyricsResult {
         LyricsResult::Synced(vec![crate::model::LyricLine { time_ms: 1000, text: text.into(), words: vec![] }])
+    }
+
+    async fn overlapping_duration(old_duration: Option<u64>, old_first: bool) {
+        let mut server = HeldServer::start().await;
+        let d = tempfile::tempdir().unwrap();
+        let service = std::sync::Arc::new(svc(d.path(), &server.base));
+        let old_track = Track { duration_ms: old_duration, ..song() };
+        let old = tokio::spawn({ let s = service.clone(); async move { s.resolve(&old_track).await } });
+        let old_response = server.request().await;
+        let newer = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await } });
+        let new_response = server.request().await;
+        if old_first {
+            old_response.send("old").unwrap();
+            assert_eq!(old.await.unwrap(), Ok(synced("old")));
+            new_response.send("new").unwrap();
+            assert_eq!(newer.await.unwrap(), Ok(synced("new")));
+        } else {
+            new_response.send("new").unwrap();
+            assert_eq!(newer.await.unwrap(), Ok(synced("new")));
+            old_response.send("old").unwrap();
+            assert_eq!(old.await.unwrap(), Ok(synced("old")));
+        }
+        server.assert_cached(&service, synced("new")).await;
+    }
+
+    #[tokio::test]
+    async fn duration_unknown_to_known_old_finishes_first() { overlapping_duration(None, true).await; }
+
+    #[tokio::test]
+    async fn duration_unknown_to_known_new_finishes_first() { overlapping_duration(None, false).await; }
+
+    #[tokio::test]
+    async fn duration_jump_old_finishes_first() { overlapping_duration(Some(190_000), true).await; }
+
+    #[tokio::test]
+    async fn duration_jump_new_finishes_first() { overlapping_duration(Some(190_000), false).await; }
+
+    #[tokio::test]
+    async fn duration_failed_newer_lookup_allows_older_cache_write() {
+        for duration_ms in [None, Some(190_000)] {
+            let mut server = HeldServer::start().await;
+            let d = tempfile::tempdir().unwrap();
+            let service = std::sync::Arc::new(svc(d.path(), &server.base));
+            let old_track = Track { duration_ms, ..song() };
+            let old = tokio::spawn({ let s = service.clone(); let t = old_track.clone(); async move { s.resolve(&t).await } });
+            let old_response = server.request().await;
+            let newer = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await } });
+            drop(server.request().await);
+            assert!(newer.await.unwrap().is_err());
+            old_response.send("old").unwrap();
+            assert_eq!(old.await.unwrap(), Ok(synced("old")));
+            server.assert_cached_for(&service, &old_track, synced("old")).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn duration_noncacheable_newer_lookup_allows_older_cache_write() {
+        let mut server = HeldServer::start().await;
+        let d = tempfile::tempdir().unwrap();
+        let service = std::sync::Arc::new(svc(d.path(), &server.base));
+        let old = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await } });
+        let old_response = server.request().await;
+        let newer = tokio::spawn({ let s = service.clone(); async move {
+            s.resolve(&Track { duration_ms: Some(210_000), ..song() }).await
+        } });
+        server.request().await.send("").unwrap();
+        drop(server.request().await);
+        assert_eq!(newer.await.unwrap(), Ok(LyricsResult::Instrumental));
+        old_response.send("old").unwrap();
+        assert_eq!(old.await.unwrap(), Ok(synced("old")));
+        server.assert_cached(&service, synced("old")).await;
+    }
+
+    #[tokio::test]
+    async fn different_keys_cache_writes_complete_in_reverse_start_order() {
+        let mut server = HeldServer::start().await;
+        let d = tempfile::tempdir().unwrap();
+        let service = std::sync::Arc::new(svc(d.path(), &server.base));
+        let other = Track { title: "Other Song".into(), ..song() };
+        let old = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await } });
+        let old_response = server.request().await;
+        let newer = tokio::spawn({ let s = service.clone(); let t = other.clone(); async move { s.resolve(&t).await } });
+        server.request().await.send("new").unwrap();
+        assert_eq!(newer.await.unwrap(), Ok(synced("new")));
+        old_response.send("old").unwrap();
+        assert_eq!(old.await.unwrap(), Ok(synced("old")));
+        server.assert_cached(&service, synced("old")).await;
+        server.assert_cached_for(&service, &other, synced("new")).await;
     }
 
     async fn overlapping_reload(old_first: bool) {
