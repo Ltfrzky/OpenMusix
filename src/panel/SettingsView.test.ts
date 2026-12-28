@@ -54,6 +54,57 @@ async function submitPort(view: ReturnType<typeof render<typeof SettingsView>>, 
 }
 
 test.each([
+  ["Apply", null], ["Apply", "Port 9000 is already in use."],
+  ["Enter", null], ["Enter", "Port 9000 is already in use."],
+] as const)("%s keeps focus on the port input through an optimistic save returning %s", async (method, result) => {
+  let resolve!: (value: string | null) => void;
+  const onSave = vi.fn(() => new Promise<string | null>((r) => { resolve = r; }));
+  const view = render(SettingsView, { settings, onSave });
+  const input = view.getByLabelText("Local port");
+  const apply = view.getByRole("button", { name: "Apply" }) as HTMLButtonElement;
+  await fireEvent.input(input, { target: { value: "9000" } });
+  (method === "Apply" ? apply : input).focus();
+  const focus = vi.spyOn(input, "focus");
+  const submission = submitPort(view, method);
+  // jsdom does not blur disabled buttons: require an explicit, synchronous handoff.
+  if (method === "Apply") expect(focus).toHaveBeenCalled();
+  expect(document.activeElement).toBe(input);
+  await submission;
+  expect(onSave).toHaveBeenCalledWith({ port: 9000 });
+  await view.rerender({ settings: { ...settings, port: 9000 } });
+  expect(apply.disabled).toBe(true);
+  expect(document.activeElement).toBe(input);
+  if (result) await view.rerender({ settings });
+  await act(() => resolve(result));
+  expect(document.activeElement).toBe(input);
+  if (result) {
+    const alert = view.getByRole("alert");
+    expect(alert.textContent).toBe(result);
+    expect(input.getAttribute("aria-describedby")).toBe(alert.id);
+    expect(apply.disabled).toBe(false);
+  } else {
+    expect(view.getByText(/Now on 9000/).getAttribute("role")).toBe("status");
+  }
+});
+
+test.each([null, "Port 9000 is already in use."])("a port save returning %s does not reclaim focus moved elsewhere", async (result) => {
+  let resolve!: (value: string | null) => void;
+  const view = render(SettingsView, { settings, onSave: () => new Promise<string | null>((r) => { resolve = r; }) });
+  const input = view.getByLabelText("Local port");
+  const apply = view.getByRole("button", { name: "Apply" });
+  const other = view.getByRole("checkbox", { name: "Start at login" });
+  await fireEvent.input(input, { target: { value: "9000" } });
+  apply.focus();
+  await fireEvent.click(apply);
+  await view.rerender({ settings: { ...settings, port: 9000 } });
+  other.focus();
+  expect(document.activeElement).toBe(other);
+  if (result) await view.rerender({ settings });
+  await act(() => resolve(result));
+  expect(document.activeElement).toBe(other);
+});
+
+test.each([
   [100, "Apply"], [70000, "Apply"], [100, "Enter"], [70000, "Enter"],
 ] as const)("port %i submitted with %s announces an error that editing clears", async (port, method) => {
   const onSave = vi.fn(async () => null);
