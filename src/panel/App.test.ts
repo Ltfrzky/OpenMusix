@@ -31,6 +31,7 @@ vi.mock("./api", () => ({
   onSnapshot: vi.fn((cb: (s: Snapshot) => void) => { receiveSnapshot = cb; return new Promise<() => void>((r) => { releaseListen = () => { order.push("listening"); r(() => {}); }; }); }),
   onServerStatus: vi.fn(async (cb: (s: ServerStatus) => void) => { receiveServerStatus = cb; return () => {}; }),
   onSpotifyStatus: vi.fn(async () => () => {}),
+  onSpotifyError: vi.fn(async () => () => {}),
   onPackProgress: vi.fn(async () => () => {}),
   onPacksChanged: vi.fn(async () => () => {}),
 }));

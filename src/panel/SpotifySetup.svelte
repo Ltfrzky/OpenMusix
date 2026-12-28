@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import type { Settings } from "../lib/types";
-  import { api, onSpotifyStatus, type SpotifyStatus } from "./api";
+  import { api, onSpotifyError, onSpotifyStatus, type SpotifyStatus } from "./api";
 
   let { settings, onSave }: { settings: Settings; onSave: (patch: Partial<Settings>) => Promise<string | null> } = $props();
 
@@ -44,14 +44,24 @@
       clearWaiting();
       refresh();
     });
-    off.then(() => { if (!destroyed) return refresh(); }).catch((e) => {
-      if (!destroyed) error = String(e);
+    const offError = onSpotifyError((reason) => {
+      // The timer exists only once this attempt's browser tab is open, so a late
+      // failure from a cancelled attempt cannot end the next one while it starts.
+      if (waitingTimer === undefined) return;
+      clearWaiting();
+      error = `Spotify was not connected. ${reason}`;
     });
+    const report = (e: unknown) => {
+      if (!destroyed) error = String(e);
+    };
+    off.then(() => { if (!destroyed) return refresh(); }).catch(report);
+    offError.catch(report);
     return () => {
       destroyed = true;
       clearWaiting();
       clearTimeout(copiedTimer);
       off.then((f) => f()).catch(() => {});
+      offError.then((f) => f()).catch(() => {});
     };
   });
 

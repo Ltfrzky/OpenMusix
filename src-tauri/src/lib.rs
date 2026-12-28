@@ -120,6 +120,18 @@ pub fn run() {
                         let _ = tauri::Emitter::emit(&h, "spotify-status", on);
                     }
                 });
+                let mut failures = spotify.watch_failures();
+                let h = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    use tokio::sync::broadcast::error::RecvError;
+                    loop {
+                        match failures.recv().await {
+                            Ok(reason) => { let _ = tauri::Emitter::emit(&h, "spotify-error", reason); }
+                            Err(RecvError::Lagged(_)) => {}
+                            Err(RecvError::Closed) => break,
+                        }
+                    }
+                });
             }
             let c = ctx.clone();
             let h = handle.clone();
