@@ -330,7 +330,16 @@ fn save_snapshot_as_local(lyrics: &crate::lyrics::LyricsService, snapshot: &Snap
     let crate::lyrics::LyricsStatus::Ready(crate::model::LyricsResult::Synced(lines)) = &snapshot.lyrics else {
         return Err("Only synced lyrics can be saved as .lrc.".into());
     };
-    lyrics.export_local(&playing.track, lines).map(|path| path.to_string_lossy().into_owned()).map_err(err)
+    let failed = |error: std::io::Error| format!("Could not save lyrics: {error}");
+    // Create the folder first, so AlreadyExists below can only mean the .lrc itself.
+    std::fs::create_dir_all(lyrics.local_dir()).map_err(failed)?;
+    lyrics.export_local(&playing.track, lines).map(|path| path.to_string_lossy().into_owned()).map_err(|error| {
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            return failed(error);
+        }
+        let name = crate::lyrics::export::lrc_file_name(&playing.track);
+        format!("{name} already exists in the lyrics folder and was left unchanged. Rename or remove it to save again.")
+    })
 }
 
 #[tauri::command]
@@ -421,7 +430,22 @@ mod tests {
         assert_eq!(save_snapshot_as_local(&service, &snapshot).unwrap_err(), "Nothing is playing.");
         snapshot.now_playing = playing;
         let path = save_snapshot_as_local(&service, &snapshot).unwrap();
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "[00:00.00]hi\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[00:00.00]hi\n");
+
+        std::fs::write(&path, b"my own edit\r\n").unwrap();
+        assert_eq!(
+            save_snapshot_as_local(&service, &snapshot).unwrap_err(),
+            "Artist - Song.lrc already exists in the lyrics folder and was left unchanged. Rename or remove it to save again."
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"my own edit\r\n");
+
+        // A file where the folder belongs also reports AlreadyExists, but is not a saved .lrc.
+        std::fs::remove_dir_all(service.local_dir()).unwrap();
+        std::fs::write(service.local_dir(), "not a folder").unwrap();
+        let error = save_snapshot_as_local(&service, &snapshot).unwrap_err();
+        assert!(error.starts_with("Could not save lyrics: "), "{error}");
+        assert!(!error.contains("left unchanged"), "{error}");
+        assert_eq!(std::fs::read_to_string(service.local_dir()).unwrap(), "not a folder");
     }
 
     #[test] fn forget_track_removes_both_adjustments_and_leaves_other_songs() {
