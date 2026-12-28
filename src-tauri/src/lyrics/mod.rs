@@ -53,7 +53,7 @@ impl LyricsService {
         self.cache.remove(key)
     }
 
-    /// Local override, then cache, then LRCLIB. Only successful lookups are cached.
+    /// Local override, then cache, then LRCLIB. Only complete successful lookups are cached.
     pub async fn resolve(&self, t: &Track) -> Result<LyricsResult, LyricsError> {
         if let Some(r) = local::find_local(&self.local_dir, t) {
             return Ok(r);
@@ -63,8 +63,10 @@ impl LyricsService {
             return Ok(r);
         }
         let r = self.client.lookup(t).await?;
-        self.cache.put(&key, &r, t.duration_ms, SystemTime::now());
-        Ok(r)
+        if r.cacheable {
+            self.cache.put(&key, &r.result, t.duration_ms, SystemTime::now());
+        }
+        Ok(r.result)
     }
 
     /// Resolve with retries on network errors. Returns `None` as soon as `is_current()` turns
@@ -178,6 +180,81 @@ mod tests {
         assert!(s.resolve(&song()).await.is_err());
         let n = std::fs::read_dir(d.path().join("cache")).map(|r| r.count()).unwrap_or(0);
         assert_eq!(n, 0);
+    }
+
+    #[tokio::test]
+    async fn exact_fallback_after_search_failure_is_not_cached_and_can_upgrade() {
+        use serde_json::json;
+        for instrumental in [false, true] {
+            for response in [ResponseTemplate::new(503), ResponseTemplate::new(200).set_body_string("not json")] {
+                let m = MockServer::start().await;
+                let record = json!({"id":1,"trackName":"Song","artistName":"Artist","duration":200.0,
+                    "instrumental":instrumental,"plainLyrics":if instrumental { None } else { Some("plain words") },"syncedLyrics":null});
+                Mock::given(method("GET")).and(path("/api/get"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(&record)).expect(2).mount(&m).await;
+                let failed_search = Mock::given(method("GET")).and(path("/api/search"))
+                    .respond_with(response).expect(1).mount_as_scoped(&m).await;
+                let d = tempfile::tempdir().unwrap();
+                let s = svc(d.path(), &m.uri());
+                let expected = if instrumental { LyricsResult::Instrumental } else { LyricsResult::PlainOnly("plain words".into()) };
+                assert_eq!(s.resolve(&song()).await, Ok(expected));
+                assert!(s.cache.get(&track_key(&song()), song().duration_ms, SystemTime::now()).is_none());
+                assert_eq!(std::fs::read_dir(d.path().join("cache")).map(|r| r.count()).unwrap_or(0), 0);
+                drop(failed_search);
+                let mut synced = record;
+                synced["instrumental"] = json!(false);
+                synced["syncedLyrics"] = json!("[00:01.00]recovered");
+                Mock::given(method("GET")).and(path("/api/search"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(json!([synced]))).expect(1).mount(&m).await;
+                let recovered = s.resolve(&song()).await.unwrap();
+                assert!(matches!(&recovered, LyricsResult::Synced(lines) if lines[0].text == "recovered"));
+                assert_eq!(s.cache.get(&track_key(&song()), song().duration_ms, SystemTime::now()), Some(recovered.clone()));
+                assert_eq!(s.resolve(&song()).await, Ok(recovered));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn search_failure_without_exact_answer_is_retried_and_not_cached() {
+        use serde_json::json;
+        for response in [ResponseTemplate::new(503), ResponseTemplate::new(200).set_body_string("not json")] {
+            for (get_response, duration) in [
+                (ResponseTemplate::new(404), Some(200_000)),
+                (ResponseTemplate::new(200).set_body_json(json!({"id":1,"trackName":"Other","artistName":"Artist",
+                    "duration":200.0,"instrumental":true,"plainLyrics":"wrong","syncedLyrics":null})), Some(200_000)),
+                (ResponseTemplate::new(404), None),
+            ] {
+                let m = MockServer::start().await;
+                Mock::given(method("GET")).and(path("/api/get"))
+                    .respond_with(get_response).expect(if duration.is_some() { 2 } else { 0 }).mount(&m).await;
+                Mock::given(method("GET")).and(path("/api/search"))
+                    .respond_with(response.clone()).expect(2).mount(&m).await;
+                let d = tempfile::tempdir().unwrap();
+                let s = svc(d.path(), &m.uri());
+                let track = Track { duration_ms: duration, ..song() };
+                assert_eq!(s.resolve_until(&track, || true, &[std::time::Duration::ZERO]).await, Some(LyricsStatus::Error));
+                assert!(s.cache.get(&track_key(&track), duration, SystemTime::now()).is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn successful_exact_answers_are_cached_after_search() {
+        use serde_json::json;
+        for instrumental in [false, true] {
+            let m = MockServer::start().await;
+            Mock::given(method("GET")).and(path("/api/get"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":1,"trackName":"Song","artistName":"Artist",
+                    "duration":200.0,"instrumental":instrumental,"plainLyrics":if instrumental { None } else { Some("plain words") },"syncedLyrics":null})))
+                .expect(1).mount(&m).await;
+            Mock::given(method("GET")).and(path("/api/search"))
+                .respond_with(ResponseTemplate::new(200).set_body_string("[]")).expect(1).mount(&m).await;
+            let d = tempfile::tempdir().unwrap();
+            let s = svc(d.path(), &m.uri());
+            let expected = if instrumental { LyricsResult::Instrumental } else { LyricsResult::PlainOnly("plain words".into()) };
+            assert_eq!(s.resolve(&song()).await, Ok(expected.clone()));
+            assert_eq!(s.resolve(&song()).await, Ok(expected));
+        }
     }
 
     #[tokio::test]
