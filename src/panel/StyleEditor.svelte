@@ -163,7 +163,7 @@
       {#if cssReport.imports || cssReport.urls}
         <span class="hint" role="status">Dropped {cssReport.imports} @import rule(s) and {cssReport.urls} disallowed resource value(s).</span>
       {/if}
-      {#if cssTooLarge}<span class="hint" role="alert">Custom CSS exceeds 32 KB and will not be applied or saved.</span>{/if}
+      {#if cssTooLarge}<span class="hint err" role="alert">Custom CSS exceeds 32 KB and will not be applied or saved.</span>{/if}
       <button type="button" class="btn reset-css" onclick={() => set("customCss", "")} disabled={!style.customCss}>Reset CSS</button>
     </div>
   </div>
@@ -272,7 +272,7 @@
     flex-direction: column;
     gap: var(--sp-2);
   }
-  .field > span,
+  .field > span:not(.err),
   .field > label {
     color: var(--ink-1);
     font-size: 14px;
@@ -294,7 +294,7 @@
     text-align: right;
     font-size: 14px;
   }
-  .field > .hint {
+  .field > .hint:not(.err) {
     color: var(--ink-3);
     font-size: 12.5px;
     font-weight: 400;

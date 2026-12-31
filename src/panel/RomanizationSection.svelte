@@ -219,8 +219,5 @@
     justify-content: flex-end;
     min-width: 140px;
   }
-  .err {
-    color: var(--onair-ink);
-  }
   .lbl:focus { outline: none; }
 </style>

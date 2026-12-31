@@ -105,6 +105,5 @@
   }
   .err {
     margin-top: var(--sp-2);
-    color: var(--onair-ink);
   }
 </style>

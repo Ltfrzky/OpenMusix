@@ -303,7 +303,6 @@
     box-shadow: 0 0 8px var(--live);
   }
   .err {
-    color: var(--onair-ink);
     margin-top: var(--sp-2);
   }
 </style>

@@ -276,9 +276,6 @@
   .inline .btn:not(.recorder) {
     min-width: 64px;
   }
-  .err {
-    color: var(--onair-ink);
-  }
   .actions {
     display: grid;
     grid-template-columns: 1fr 1fr;

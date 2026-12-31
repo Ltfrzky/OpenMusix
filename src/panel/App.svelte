@@ -367,9 +367,6 @@
     color: var(--ink-1);
     font-variant-numeric: tabular-nums;
   }
-  .err {
-    color: var(--onair-ink);
-  }
   .live {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(320px, 402px);
