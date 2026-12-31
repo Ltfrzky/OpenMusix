@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
+  import { openUrl } from "@tauri-apps/plugin-opener";
   import type { Settings } from "../lib/types";
   import { api, onSpotifyError, onSpotifyStatus, type SpotifyStatus } from "./api";
 
@@ -23,6 +24,7 @@
     waiting = false;
   }
 
+  const dashboardUrl = "https://developer.spotify.com/dashboard";
   const redirect = $derived(`http://127.0.0.1:${settings.port}/spotify/callback`);
 
   const savedClientId = $derived(settings.spotifyClientId ?? "");
@@ -108,6 +110,16 @@
       error = String(e);
     }
   }
+  async function openDashboard(event: MouseEvent) {
+    // The panel webview must stay put; the address belongs in the system browser.
+    event.preventDefault();
+    error = null;
+    try {
+      await openUrl(dashboardUrl);
+    } catch (e) {
+      if (!destroyed) error = `Could not open the dashboard. ${e}`;
+    }
+  }
   async function copyRedirect() {
     error = null;
     copied = false;
@@ -141,7 +153,7 @@
     </div>
   {:else}
     <ol>
-      <li>Open <span class="mono">developer.spotify.com/dashboard</span>, sign in and choose <strong>Create app</strong>.</li>
+      <li>Open <a class="mono" href={dashboardUrl} draggable="false" onclick={openDashboard} onauxclick={(e) => e.preventDefault()}>developer.spotify.com/dashboard</a>, sign in and choose <strong>Create app</strong>.</li>
       <li>
         Add this exact Redirect URI:
         <span class="copyrow">
@@ -240,6 +252,17 @@
     color: var(--tally-bright);
     text-decoration: underline;
     text-underline-offset: 3px;
+    border-radius: 3px;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    transition: color 150ms var(--ease);
+  }
+  ol a.mono:hover {
+    color: var(--ink-1);
+  }
+  ol a.mono:focus-visible {
+    outline: 2px solid var(--tally);
+    outline-offset: 2px;
   }
   .copyrow {
     display: flex;

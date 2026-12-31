@@ -6,7 +6,9 @@ import { PRESETS } from "../lib/presets";
 import SpotifySetup from "./SpotifySetup.svelte";
 import { api, onSpotifyError, onSpotifyStatus } from "./api";
 import { tick } from "svelte";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async () => {}) }));
 vi.mock("./api", () => ({
   api: {
     spotifyStatus: vi.fn(async () => ({ connected: false })),
@@ -244,4 +246,32 @@ test("listener disposal rejection is handled", async () => {
 test("the Client ID field has an accessible name and keeps its placeholder", async () => {
   const view = render(SpotifySetup, { settings, onSave: async () => null });
   expect(view.getByRole("textbox", { name: "Client ID" }).getAttribute("placeholder")).toBe("Client ID");
+});
+
+const dashboard = "https://developer.spotify.com/dashboard";
+
+test("the dashboard address is a link that opens in the system browser", async () => {
+  vi.mocked(openUrl).mockClear();
+  const view = render(SpotifySetup, { settings, onSave: async () => null });
+  const link = view.getByRole("link", { name: "developer.spotify.com/dashboard" });
+  expect(link.getAttribute("href")).toBe(dashboard);
+  // fireEvent returns false when the default (webview navigation) was prevented.
+  expect(await fireEvent.click(link)).toBe(false);
+  expect(openUrl).toHaveBeenCalledExactlyOnceWith(dashboard);
+});
+
+test("a middle click on the dashboard link cannot open a webview window", async () => {
+  const view = render(SpotifySetup, { settings, onSave: async () => null });
+  const link = view.getByRole("link", { name: "developer.spotify.com/dashboard" });
+  expect(await fireEvent(link, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }))).toBe(false);
+});
+
+test("a failure to open the dashboard appears inline and clears on the next try", async () => {
+  vi.mocked(openUrl).mockRejectedValueOnce("No browser found");
+  const view = render(SpotifySetup, { settings, onSave: async () => null });
+  const link = view.getByRole("link", { name: "developer.spotify.com/dashboard" });
+  await fireEvent.click(link);
+  expect((await view.findByRole("alert")).textContent).toBe("Could not open the dashboard. No browser found");
+  await fireEvent.click(link);
+  expect(view.queryByRole("alert")).toBeNull();
 });
