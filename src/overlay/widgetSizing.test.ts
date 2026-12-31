@@ -18,8 +18,9 @@ test("Widget geometry has zero specificity so plain custom CSS can resize, move 
   expect(card).toMatch(/box-sizing:\s*border-box;/);
   // Lets custom auto margins center the card; an inset-derived value would collapse it under a custom `left`.
   expect(card).toMatch(/right:\s*12px;/);
-  // A max-width would clamp a wider custom `width`.
-  expect(card).not.toMatch(/max-width:/);
+  // Fit insets and custom margins without capping a wider custom `width`.
+  expect(card).toMatch(/max-width:\s*-webkit-fill-available;\s*max-width:\s*stretch;/);
+  expect(card).not.toMatch(/max-width:\s*\d+(?:\.\d+)?px\s*;/);
   for (const [, selector, declarations] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     if (selector.includes(".om-widget") && selector.trim() !== ":where(.om-widget)") {
       expect(declarations).not.toMatch(/(?:^|;)\s*(?:position|left|right|bottom|width|box-sizing|max-width)\s*:/);

@@ -74,10 +74,12 @@
   :global(:where(.om-widget)) {
     position: absolute;
     left: 12px;
-    /* The explicit width keeps the card compact even when custom CSS moves `left`.
-       `right` is ignored unless margins are auto, which then center the card. */
+    /* Keep the card compact when custom CSS moves `left`, while fitting insets and margins.
+       Auto margins can still center the card. */
     right: 12px;
     width: min(576px, calc(100% - 24px));
+    max-width: -webkit-fill-available;
+    max-width: stretch;
     box-sizing: border-box;
     bottom: 12px;
   }
