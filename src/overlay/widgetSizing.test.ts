@@ -2,14 +2,19 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 
 // jsdom does not lay out CSS; guard the sizing rules directly.
-test("Widget caps its card at 576px and shrinks with the source without constraining custom widths", () => {
+test("Widget card is 576px at most, shrinks with the source and keeps its width when custom CSS moves it", () => {
   const source = readFileSync(new URL("./WidgetView.svelte", import.meta.url), "utf8");
   const card = /\.om-widget\s*\{([^}]+)\}/.exec(source)![1];
   expect(card).toMatch(/position:\s*absolute;/);
   expect(card).toMatch(/left:\s*12px;/);
   expect(card).toMatch(/bottom:\s*12px;/);
-  expect(card).toMatch(/right:\s*max\(12px,\s*calc\(100% - 588px\)\);/);
-  expect(card).not.toMatch(/(?:^|[;\s])(?:width|min-width|max-width):/);
+  expect(card).toMatch(/width:\s*min\(576px,\s*calc\(100% - 24px\)\);/);
+  // The 576px includes padding, in the overlay and in the panel preview alike.
+  expect(card).toMatch(/box-sizing:\s*border-box;/);
+  // Lets custom auto margins center the card; an inset-derived value would collapse it under a custom `left`.
+  expect(card).toMatch(/right:\s*12px;/);
+  // A max-width would clamp a wider custom `width`.
+  expect(card).not.toMatch(/max-width:/);
 });
 
 test("Monitor previews Widget on the full 1920x1080 canvas at the same position as Focus", () => {
