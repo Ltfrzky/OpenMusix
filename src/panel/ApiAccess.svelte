@@ -3,20 +3,23 @@
   let { port, token, onSave }: { port: number; token: string; onSave: (patch: Partial<Settings>) => Promise<string | null> } = $props();
   const url = $derived(`ws://127.0.0.1:${port}/api/v1/ws?token=${encodeURIComponent(token ?? "")}`);
   let note = $state<string | null>(null);
+  let noteError = $state(false);
   let busy = $state(false);
   let revealed = $state(false);
   async function copy(value: string) {
     if (busy) return;
-    try { await navigator.clipboard.writeText(value); note = "Copied."; }
-    catch { note = "Copy failed. Select the API URL and copy it manually."; }
+    try { await navigator.clipboard.writeText(value); note = "Copied."; noteError = false; }
+    catch { note = "Copy failed. Select the API URL and copy it manually."; noteError = true; }
   }
   async function regenerate() {
     busy = true;
     try {
       const bytes = crypto.getRandomValues(new Uint8Array(32));
       const apiToken = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-      note = await onSave({ apiToken }) ?? "Token regenerated. Existing token clients were disconnected; update their URLs before reconnecting.";
-    } catch { note = "Could not regenerate the API token. Try again."; }
+      const error = await onSave({ apiToken });
+      noteError = error !== null;
+      note = error ?? "Token regenerated. Existing token clients were disconnected; update their URLs before reconnecting.";
+    } catch { note = "Could not regenerate the API token. Try again."; noteError = true; }
     finally { busy = false; }
   }
 </script>
@@ -38,7 +41,11 @@
     <button class="btn" disabled={busy} onclick={() => copy(token)}><span class="icon" aria-hidden="true">content_copy</span>Copy token</button>
     <button class="btn" onclick={regenerate} disabled={busy}><span class="icon" aria-hidden="true">refresh</span>Regenerate token</button>
   </div>
-  {#if note}<p class="hint" role="status">{note}</p>{/if}
+  {#if noteError}
+    <p class="hint err" role="alert">{note}</p>
+  {:else if note}
+    <p class="hint" role="status">{note}</p>
+  {/if}
 </section>
 
 <style>
@@ -62,7 +69,8 @@
     min-height: 37px;
     font-size: 14px;
   }
-  [role="status"] {
+  [role="status"],
+  [role="alert"] {
     margin-top: var(--sp-2);
   }
 </style>

@@ -103,6 +103,7 @@ p {
   line-height: 1.45;
 }
 .err::before {
+  content: "error";
   content: "error" / "";
   position: absolute;
   top: calc(0.125em + var(--err-inset, 0px));
