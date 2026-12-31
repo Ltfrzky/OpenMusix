@@ -4,7 +4,7 @@
 
   let { snapshot, mode, artBase }: { snapshot: Snapshot | null; mode: Mode; artBase: string } = $props();
 
-  // The monitor emulates a 1920×1080 OBS canvas; the widget sits bottom-left at its 600×200 source size.
+  // Both layouts use the full 1920×1080 OBS canvas; Widget positions its own compact card.
   let width = $state(960);
   const scale = $derived(width / 1920);
 </script>
@@ -49,15 +49,7 @@
   }
   .source {
     position: absolute;
-  }
-  .source.focus {
     inset: 0;
-  }
-  .source.widget {
-    left: 48px;
-    bottom: 48px;
-    width: 600px;
-    height: 200px;
   }
   .badge {
     position: absolute;

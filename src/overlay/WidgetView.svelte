@@ -74,7 +74,8 @@
   .om-widget {
     position: absolute;
     left: 12px;
-    right: 12px;
+    /* Cap the card at 576px while allowing custom CSS width and inset overrides. */
+    right: max(12px, calc(100% - 588px));
     bottom: 12px;
     padding: 14px 18px 16px;
     text-align: var(--om-align);
