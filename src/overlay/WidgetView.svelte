@@ -71,7 +71,7 @@
   .plain-line {
     display: block;
   }
-  .om-widget {
+  :global(:where(.om-widget)) {
     position: absolute;
     left: 12px;
     /* The explicit width keeps the card compact even when custom CSS moves `left`.
@@ -80,6 +80,8 @@
     width: min(576px, calc(100% - 24px));
     box-sizing: border-box;
     bottom: 12px;
+  }
+  .om-widget {
     padding: 14px 18px 16px;
     text-align: var(--om-align);
     text-shadow: var(--om-shadow);

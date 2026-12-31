@@ -1,10 +1,15 @@
 import { readFileSync } from "node:fs";
+import { compile } from "svelte/compiler";
 import { expect, test } from "vitest";
 
 // jsdom does not lay out CSS; guard the sizing rules directly.
-test("Widget card is 576px at most, shrinks with the source and keeps its width when custom CSS moves it", () => {
+test("Widget geometry has zero specificity so plain custom CSS can resize, move and center the compact card", () => {
   const source = readFileSync(new URL("./WidgetView.svelte", import.meta.url), "utf8");
-  const card = /\.om-widget\s*\{([^}]+)\}/.exec(source)![1];
+  const css = compile(source, { filename: "WidgetView.svelte" }).css!.code;
+  const geometry = /(?:^|})\s*:where\(\.om-widget\)\s*\{([^}]+)\}/.exec(css);
+  // Check compiler output: a scoped class outside :where() would beat plain custom CSS.
+  expect(geometry).not.toBeNull();
+  const card = geometry![1];
   expect(card).toMatch(/position:\s*absolute;/);
   expect(card).toMatch(/left:\s*12px;/);
   expect(card).toMatch(/bottom:\s*12px;/);
@@ -15,6 +20,11 @@ test("Widget card is 576px at most, shrinks with the source and keeps its width 
   expect(card).toMatch(/right:\s*12px;/);
   // A max-width would clamp a wider custom `width`.
   expect(card).not.toMatch(/max-width:/);
+  for (const [, selector, declarations] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (selector.includes(".om-widget") && selector.trim() !== ":where(.om-widget)") {
+      expect(declarations).not.toMatch(/(?:^|;)\s*(?:position|left|right|bottom|width|box-sizing|max-width)\s*:/);
+    }
+  }
 });
 
 test("Monitor previews Widget on the full 1920x1080 canvas at the same position as Focus", () => {
