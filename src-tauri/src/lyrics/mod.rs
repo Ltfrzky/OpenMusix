@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-pub use lrclib::{LrclibClient, LyricsError};
+pub use lrclib::{LookupResult, LrclibClient, LyricsError};
 
 /// What the hub publishes for the current track. `Error` renders like NotFound.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -54,30 +54,31 @@ impl LyricsService {
     }
 
     /// Local override, then cache, then LRCLIB. Only complete successful lookups are cached.
-    pub async fn resolve(&self, t: &Track) -> Result<LyricsResult, LyricsError> {
+    pub async fn resolve(&self, t: &Track) -> Result<LookupResult, LyricsError> {
         if let Some(r) = local::find_local(&self.local_dir, t) {
-            return Ok(r);
+            return Ok(LookupResult::complete(r));
         }
         let key = track_key(t);
         let token = self.cache.token(&key);
         if let Some(r) = self.cache.get(&key, t.duration_ms, SystemTime::now()) {
-            return Ok(r);
+            return Ok(LookupResult::complete(r));
         }
         let r = self.client.lookup(t).await?;
         if r.cacheable {
             self.cache.put_if_valid(&key, token, &r.result, t.duration_ms, SystemTime::now());
         }
-        Ok(r.result)
+        Ok(r)
     }
 
     /// Resolve with retries on network errors. Returns `None` as soon as `is_current()` turns
     /// false (the track changed meanwhile), so a stale result is never published.
+    /// The flag is false for an `Error` or an incomplete fallback.
     pub async fn resolve_until(
         &self,
         t: &Track,
         is_current: impl Fn() -> bool,
         retry_delays: &[std::time::Duration],
-    ) -> Option<LyricsStatus> {
+    ) -> Option<(LyricsStatus, bool)> {
         let mut delays = retry_delays.iter();
         loop {
             let res = self.resolve(t).await;
@@ -85,10 +86,10 @@ impl LyricsService {
                 return None;
             }
             match res {
-                Ok(r) => return Some(LyricsStatus::Ready(r)),
+                Ok(r) => return Some((LyricsStatus::Ready(r.result), r.cacheable)),
                 Err(e) => {
                     tracing::warn!("{e}");
-                    let Some(d) = delays.next() else { return Some(LyricsStatus::Error) };
+                    let Some(d) = delays.next() else { return Some((LyricsStatus::Error, false)) };
                     tokio::time::sleep(*d).await;
                     if !is_current() {
                         return None;
@@ -169,7 +170,7 @@ mod tests {
             tokio::select! {
                 biased;
                 _ = self.requests.recv() => panic!("cache-backed resolve made another network request"),
-                result = service.resolve(track) => assert_eq!(result, Ok(expected)),
+                result = service.resolve(track) => assert_eq!(result.map(|r| r.result), Ok(expected)),
             }
             assert!(self.requests.try_recv().is_err());
         }
@@ -188,9 +189,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let service = std::sync::Arc::new(svc(d.path(), &server.base));
         let old_track = Track { duration_ms: old_duration, ..song() };
-        let old = tokio::spawn({ let s = service.clone(); async move { s.resolve(&old_track).await } });
+        let old = tokio::spawn({ let s = service.clone(); async move { s.resolve(&old_track).await.map(|r| r.result) } });
         let old_response = server.request().await;
-        let newer = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await } });
+        let newer = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await.map(|r| r.result) } });
         let new_response = server.request().await;
         if old_first {
             old_response.send("old").unwrap();
@@ -225,9 +226,9 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let service = std::sync::Arc::new(svc(d.path(), &server.base));
             let old_track = Track { duration_ms, ..song() };
-            let old = tokio::spawn({ let s = service.clone(); let t = old_track.clone(); async move { s.resolve(&t).await } });
+            let old = tokio::spawn({ let s = service.clone(); let t = old_track.clone(); async move { s.resolve(&t).await.map(|r| r.result) } });
             let old_response = server.request().await;
-            let newer = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await } });
+            let newer = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await.map(|r| r.result) } });
             drop(server.request().await);
             assert!(newer.await.unwrap().is_err());
             old_response.send("old").unwrap();
@@ -241,10 +242,10 @@ mod tests {
         let mut server = HeldServer::start().await;
         let d = tempfile::tempdir().unwrap();
         let service = std::sync::Arc::new(svc(d.path(), &server.base));
-        let old = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await } });
+        let old = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await.map(|r| r.result) } });
         let old_response = server.request().await;
         let newer = tokio::spawn({ let s = service.clone(); async move {
-            s.resolve(&Track { duration_ms: Some(210_000), ..song() }).await
+            s.resolve(&Track { duration_ms: Some(210_000), ..song() }).await.map(|r| r.result)
         } });
         server.request().await.send("").unwrap();
         drop(server.request().await);
@@ -260,9 +261,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let service = std::sync::Arc::new(svc(d.path(), &server.base));
         let other = Track { title: "Other Song".into(), ..song() };
-        let old = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await } });
+        let old = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await.map(|r| r.result) } });
         let old_response = server.request().await;
-        let newer = tokio::spawn({ let s = service.clone(); let t = other.clone(); async move { s.resolve(&t).await } });
+        let newer = tokio::spawn({ let s = service.clone(); let t = other.clone(); async move { s.resolve(&t).await.map(|r| r.result) } });
         server.request().await.send("new").unwrap();
         assert_eq!(newer.await.unwrap(), Ok(synced("new")));
         old_response.send("old").unwrap();
@@ -275,10 +276,10 @@ mod tests {
         let mut server = HeldServer::start().await;
         let d = tempfile::tempdir().unwrap();
         let service = std::sync::Arc::new(svc(d.path(), &server.base));
-        let old = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await } });
+        let old = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await.map(|r| r.result) } });
         let old_response = server.request().await;
         service.invalidate(&track_key(&song())).unwrap();
-        let replacement = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await } });
+        let replacement = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await.map(|r| r.result) } });
         let new_response = server.request().await;
         if old_first {
             old_response.send("old").unwrap();
@@ -327,13 +328,13 @@ mod tests {
         let mut server = HeldServer::start().await;
         let d = tempfile::tempdir().unwrap();
         let service = std::sync::Arc::new(svc(d.path(), &server.base));
-        let lookup = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await } });
+        let lookup = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await.map(|r| r.result) } });
         let response = server.request().await;
         service.clear_cache().unwrap();
         response.send("old").unwrap();
         assert_eq!(lookup.await.unwrap(), Ok(synced("old")));
         assert_eq!(service.cache.get(&track_key(&song()), song().duration_ms, SystemTime::now()), None);
-        let replacement = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await } });
+        let replacement = tokio::spawn({ let s = service.clone(); async move { s.resolve(&song()).await.map(|r| r.result) } });
         server.request().await.send("new").unwrap();
         assert_eq!(replacement.await.unwrap(), Ok(synced("new")));
         server.assert_cached(&service, synced("new")).await;
@@ -381,7 +382,7 @@ mod tests {
         s.cache.put(&crate::normalize::track_key(&song()), &LyricsResult::NotFound, Some(200_000), std::time::SystemTime::now());
         std::fs::create_dir_all(d.path().join("lyrics")).unwrap();
         std::fs::write(d.path().join("lyrics/Artist - Song.lrc"), "[00:01.00]mine").unwrap();
-        assert!(matches!(s.resolve(&song()).await, Ok(LyricsResult::Synced(_))));
+        assert!(matches!(s.resolve(&song()).await.map(|r| r.result), Ok(LyricsResult::Synced(_))));
     }
 
     #[tokio::test]
@@ -394,7 +395,7 @@ mod tests {
         let s = svc(d.path(), &m.uri());
         std::fs::create_dir_all(s.local_dir()).unwrap();
         std::fs::write(s.local_dir().join("Artist - Song.lrc"), "").unwrap();
-        assert_eq!(s.resolve(&song()).await, Ok(LyricsResult::Synced(vec![
+        assert_eq!(s.resolve(&song()).await.map(|r| r.result), Ok(LyricsResult::Synced(vec![
             crate::model::LyricLine { time_ms: 1000, text: "downloaded".into(), words: vec![] },
         ])));
     }
@@ -425,7 +426,7 @@ mod tests {
                 let d = tempfile::tempdir().unwrap();
                 let s = svc(d.path(), &m.uri());
                 let expected = if instrumental { LyricsResult::Instrumental } else { LyricsResult::PlainOnly("plain words".into()) };
-                assert_eq!(s.resolve(&song()).await, Ok(expected));
+                assert_eq!(s.resolve(&song()).await.map(|r| r.result), Ok(expected));
                 assert!(s.cache.get(&track_key(&song()), song().duration_ms, SystemTime::now()).is_none());
                 assert_eq!(std::fs::read_dir(d.path().join("cache")).map(|r| r.count()).unwrap_or(0), 0);
                 drop(failed_search);
@@ -434,10 +435,10 @@ mod tests {
                 synced["syncedLyrics"] = json!("[00:01.00]recovered");
                 Mock::given(method("GET")).and(path("/api/search"))
                     .respond_with(ResponseTemplate::new(200).set_body_json(json!([synced]))).expect(1).mount(&m).await;
-                let recovered = s.resolve(&song()).await.unwrap();
+                let recovered = s.resolve(&song()).await.map(|r| r.result).unwrap();
                 assert!(matches!(&recovered, LyricsResult::Synced(lines) if lines[0].text == "recovered"));
                 assert_eq!(s.cache.get(&track_key(&song()), song().duration_ms, SystemTime::now()), Some(recovered.clone()));
-                assert_eq!(s.resolve(&song()).await, Ok(recovered));
+                assert_eq!(s.resolve(&song()).await.map(|r| r.result), Ok(recovered));
             }
         }
     }
@@ -460,7 +461,7 @@ mod tests {
                 let d = tempfile::tempdir().unwrap();
                 let s = svc(d.path(), &m.uri());
                 let track = Track { duration_ms: duration, ..song() };
-                assert_eq!(s.resolve_until(&track, || true, &[std::time::Duration::ZERO]).await, Some(LyricsStatus::Error));
+                assert_eq!(s.resolve_until(&track, || true, &[std::time::Duration::ZERO]).await, Some((LyricsStatus::Error, false)));
                 assert!(s.cache.get(&track_key(&track), duration, SystemTime::now()).is_none());
             }
         }
@@ -480,8 +481,8 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let s = svc(d.path(), &m.uri());
             let expected = if instrumental { LyricsResult::Instrumental } else { LyricsResult::PlainOnly("plain words".into()) };
-            assert_eq!(s.resolve(&song()).await, Ok(expected.clone()));
-            assert_eq!(s.resolve(&song()).await, Ok(expected));
+            assert_eq!(s.resolve(&song()).await.map(|r| r.result), Ok(expected.clone()));
+            assert_eq!(s.resolve(&song()).await.map(|r| r.result), Ok(expected));
         }
     }
 
@@ -512,8 +513,8 @@ mod tests {
         Mock::given(method("GET")).and(path("/api/search")).respond_with(ResponseTemplate::new(200).set_body_string("[]")).expect(1).mount(&m).await;
         let d = tempfile::tempdir().unwrap();
         let s = svc(d.path(), &m.uri());
-        assert_eq!(s.resolve(&song()).await, Ok(LyricsResult::NotFound));
-        assert_eq!(s.resolve(&song()).await, Ok(LyricsResult::NotFound)); // second from cache
+        assert_eq!(s.resolve(&song()).await.map(|r| r.result), Ok(LyricsResult::NotFound));
+        assert_eq!(s.resolve(&song()).await.map(|r| r.result), Ok(LyricsResult::NotFound)); // second from cache
     }
 
     #[tokio::test]
@@ -523,7 +524,7 @@ mod tests {
         std::fs::write(d.path().join("lyrics/Artist - Song.lrc"), "[00:01.00]x").unwrap();
         let s = svc(d.path(), "http://127.0.0.1:9");
         assert_eq!(s.resolve_until(&song(), || false, &[]).await, None);
-        assert!(matches!(s.resolve_until(&song(), || true, &[]).await, Some(LyricsStatus::Ready(_))));
+        assert!(matches!(s.resolve_until(&song(), || true, &[]).await, Some((LyricsStatus::Ready(_), true))));
     }
 
     #[tokio::test]
@@ -536,7 +537,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = svc(d.path(), &m.uri());
         let r = s.resolve_until(&song(), || true, &[std::time::Duration::from_millis(10)]).await;
-        assert!(matches!(r, Some(LyricsStatus::Ready(LyricsResult::Synced(_)))), "{r:?}");
+        assert!(matches!(r, Some((LyricsStatus::Ready(LyricsResult::Synced(_)), true))), "{r:?}");
     }
 
     #[tokio::test]
@@ -546,6 +547,6 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = svc(d.path(), &m.uri());
         let ms = std::time::Duration::from_millis(5);
-        assert_eq!(s.resolve_until(&song(), || true, &[ms, ms]).await, Some(LyricsStatus::Error));
+        assert_eq!(s.resolve_until(&song(), || true, &[ms, ms]).await, Some((LyricsStatus::Error, false)));
     }
 }
