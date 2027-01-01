@@ -30,6 +30,23 @@
 
   const start = $derived(Math.max(0, index));
   const visible = $derived(lines.slice(start, start + Math.max(1, style.lineCount)));
+
+  function fitLines(node: HTMLDivElement) {
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
+    function fit() {
+      Array.from(node.children).forEach((child, index) => {
+        const line = child as HTMLElement;
+        resize?.observe(line);
+        line.style.visibility = index > 0 && line.offsetTop + line.offsetHeight > node.clientHeight + 1
+          ? "hidden" : "";
+      });
+    }
+    const mutations = new MutationObserver(fit);
+    mutations.observe(node, { childList: true });
+    resize?.observe(node);
+    fit();
+    return { destroy() { mutations.disconnect(); resize?.disconnect(); } };
+  }
 </script>
 
 <div class="om-widget" class:panel={style.background === "panel"}>
@@ -43,7 +60,7 @@
     </div>
   </div>
   {#if visible.length}
-    <div class="lines synced">
+    <div class="lines" use:fitLines>
       <!-- Keyed by absolute line index: lines already on screen stay put, only the new one enters. -->
       {#each visible as line, i (start + i)}
         <p class="om-line" class:current={i === 0 && index >= 0}>
@@ -84,7 +101,6 @@
     bottom: 12px;
     /* 12px bottom + 2px top: the stock 3-line card is 186px tall on the 600x200 source. */
     max-height: calc(100% - 14px);
-    overflow: clip;
     display: flex;
     flex-direction: column;
   }
@@ -133,22 +149,13 @@
     font-size: calc(var(--om-size) * 0.6);
     color: var(--om-dim);
   }
-  .lines {
+  :global(:where(.om-widget .lines)) {
     margin-top: 10px;
     min-height: 0;
-  }
-  .lines.synced {
-    /* Rows that do not fit move intact to an off-card column. Only the card clips,
-       leaving text shadows free to extend beyond the lines box. */
-    display: flex;
-    flex-flow: column wrap;
-    column-gap: 100vw;
-    align-content: flex-start;
+    position: relative;
+    clip-path: inset(-40px -40px -16px);
   }
   .om-line {
-    width: 100%;
-    box-sizing: border-box;
-    flex-shrink: 0;
     margin: 0;
     padding: 2px 0;
     font-size: var(--om-size);
