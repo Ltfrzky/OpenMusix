@@ -66,6 +66,7 @@ test.each(["save", "read", "recovery"])("an older %s reply cannot restore a revo
     await tick();
   }
   await fireEvent.click(view.getByText("Regenerate token"));
+  await fireEvent.click(view.getByRole("button", { name: "Regenerate and disconnect" }));
   await tick();
   const token = (view.getByLabelText("API token") as HTMLInputElement).value;
   expect(token).not.toBe(settings.apiToken);
@@ -519,6 +520,7 @@ test("regeneration keeps confirmed token when saving and settings recovery both 
   updateSettings.mockImplementationOnce(() => new Promise((_resolve, r) => { reject = r; }));
   vi.mocked(api.getSettings).mockRejectedValueOnce("Reload failed");
   await fireEvent.click(view.getByText("Regenerate token"));
+  await fireEvent.click(view.getByRole("button", { name: "Regenerate and disconnect" }));
   const token = view.getByLabelText("API token") as HTMLInputElement;
   expect(token.value).toBe(settings.apiToken);
   expect((view.getByText("Copy token") as HTMLButtonElement).disabled).toBe(true);
