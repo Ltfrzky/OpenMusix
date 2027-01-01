@@ -2,6 +2,7 @@
 use crate::commands::project_settings;
 use crate::hub::Hub;
 use crate::lyrics::{LyricsService, LyricsStatus};
+use crate::model::LyricsResult;
 use crate::normalize::track_key;
 use crate::playback::{merger::merge, PlaybackEvent, SourceSnapshot};
 use crate::roman::packs::PackManager;
@@ -173,9 +174,15 @@ async fn run_pipeline_with_delays(
                 ctx.hub.modify(|s| s.lyrics = LyricsStatus::Error);
                 continue;
             }
+        // A duration that only now arrived rechecks the same song: lyrics on screen stay meanwhile.
+        let late_duration = !reload && duration.is_some()
+            && resolved.as_ref().is_some_and(|(k, d)| Some(k) == key.as_ref() && d.is_none());
+        let mut keep = false;
         ctx.settings.with_current(|settings| ctx.hub.modify(|snap| {
             snap.now_playing = merged.now.clone();
-            if snap.track_key != key || lookup {
+            keep = late_duration && matches!(snap.lyrics,
+                LyricsStatus::Ready(LyricsResult::Synced(_) | LyricsResult::PlainOnly(_)));
+            if snap.track_key != key || (lookup && !keep) {
                 snap.track_key = key.clone();
                 snap.lyrics = LyricsStatus::Loading;
                 snap.roman = None;
@@ -198,7 +205,9 @@ async fn run_pipeline_with_delays(
                     if !is_current() { return; }
                     let offline = status == LyricsStatus::Error;
                     c.hub.modify(|s| {
-                        if is_current() {
+                        // A failed recheck never replaces kept lyrics, and an identical result
+                        // keeps its romanization.
+                        if is_current() && !(keep && offline) && s.lyrics != status {
                             s.lyrics = status;
                             s.roman = None;
                             s.roman_missing.clear();
@@ -524,4 +533,195 @@ mod tests {
         pipeline.await.unwrap();
     }
 
+    fn untimed(title: &str) -> SourceSnapshot {
+        let mut snapshot = song(title);
+        snapshot.track.duration_ms = None;
+        snapshot
+    }
+
+    fn record(synced: Option<&str>, plain: Option<&str>, instrumental: bool) -> serde_json::Value {
+        serde_json::json!({
+            "id":1, "trackName":"Song", "artistName":"Artist", "duration":200.0, "instrumental":instrumental,
+            "syncedLyrics":synced.map(|text| format!("[00:01.00]{text}")), "plainLyrics":plain
+        })
+    }
+
+    async fn answer(server: &wiremock::MockServer, endpoint: &str, response: wiremock::ResponseTemplate) {
+        wiremock::Mock::given(wiremock::matchers::path(endpoint)).respond_with(response).mount(server).await;
+    }
+
+    fn json(body: serde_json::Value) -> wiremock::ResponseTemplate {
+        wiremock::ResponseTemplate::new(200).set_body_json(body)
+    }
+
+    async fn wait_requests(server: &wiremock::MockServer, count: usize) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while server.received_requests().await.unwrap().len() < count { tokio::task::yield_now().await; }
+        }).await.expect("LRCLIB requests");
+    }
+
+    struct Playing {
+        server: wiremock::MockServer,
+        root: tempfile::TempDir,
+        ctx: Arc<AppCtx>,
+        tx: mpsc::Sender<PlaybackEvent>,
+        pipeline: tokio::task::JoinHandle<()>,
+    }
+
+    impl Playing {
+        /// "Song" of unknown duration, with `first` (a name-only search match) on screen and romanized.
+        async fn start(first: serde_json::Value, retries: &'static [Duration], recheck: Duration, limit: usize) -> Self {
+            let server = wiremock::MockServer::start().await;
+            answer(&server, "/api/search", json(serde_json::json!([first]))).await;
+            let root = tempfile::tempdir().unwrap();
+            let ctx = test_ctx(root.path(), &server.uri());
+            ctx.settings.update(|s| { s.romanize.enabled = true; s.show_plain_lyrics = true; }).unwrap();
+            ctx.sync_settings();
+            let (tx, rx) = mpsc::channel(16);
+            let pipeline = tokio::spawn(run_pipeline_with_delays(ctx.clone(), rx, retries, recheck, limit));
+            tx.send(PlaybackEvent::System(Some(untimed("Song")))).await.unwrap();
+            wait_for(&ctx.hub, |s| matches!(s.lyrics, LyricsStatus::Ready(_)) && s.roman.is_some()).await;
+            server.reset().await;
+            Self { server, root, ctx, tx, pipeline }
+        }
+
+        /// Deliver the duration; returns what was shown before and a receiver that has seen the update.
+        async fn add_duration(&self) -> (crate::hub::Snapshot, watch::Receiver<crate::hub::Snapshot>) {
+            let before = self.ctx.hub.current();
+            let mut rx = self.ctx.hub.subscribe();
+            self.tx.send(PlaybackEvent::System(Some(song("Song")))).await.unwrap();
+            wait_for(&self.ctx.hub, |s| s.now_playing.as_ref().is_some_and(|n| n.track.duration_ms.is_some())).await;
+            let now = rx.borrow_and_update().clone();
+            assert_eq!(now.lyrics, before.lyrics, "lyrics must stay during the recheck");
+            assert_eq!(now.roman, before.roman, "romanization must stay during the recheck");
+            (before, rx)
+        }
+
+        async fn stop(self) {
+            drop(self.tx);
+            self.pipeline.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn late_duration_keeps_lyrics_and_identical_result_publishes_nothing() {
+        for first in [record(Some("old"), None, false), record(None, Some("old words"), false)] {
+            let playing = Playing::start(first.clone(), &[], Duration::ZERO, 0).await;
+            let delay = Duration::from_millis(100);
+            answer(&playing.server, "/api/get", json(first.clone()).set_delay(delay)).await;
+            answer(&playing.server, "/api/search", json(serde_json::json!([first]))).await;
+            let (_, rx) = playing.add_duration().await;
+            wait_requests(&playing.server, 1).await;
+            tokio::time::sleep(delay * 3).await;
+            assert!(!rx.has_changed().unwrap(), "identical result must not flicker");
+            playing.stop().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn late_duration_recheck_replaces_lyrics_with_different_result() {
+        use crate::model::LyricsResult;
+        let not_found = (wiremock::ResponseTemplate::new(404), LyricsResult::NotFound);
+        let instrumental = (json(record(None, None, true)), LyricsResult::Instrumental);
+        let synced = (json(record(Some("new"), None, false)), LyricsResult::Synced(vec![
+            crate::model::LyricLine { time_ms: 1000, text: "new".into(), words: vec![] },
+        ]));
+        for (response, expected) in [not_found, instrumental, synced] {
+            let playing = Playing::start(record(Some("old"), None, false), &[], Duration::ZERO, 0).await;
+            answer(&playing.server, "/api/get", response.set_delay(Duration::from_millis(100))).await;
+            answer(&playing.server, "/api/search", json(serde_json::json!([]))).await;
+            playing.add_duration().await;
+            wait_for(&playing.ctx.hub, |s| s.lyrics == LyricsStatus::Ready(expected.clone())).await;
+            playing.stop().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn late_duration_network_failure_keeps_lyrics_through_bounded_attempts() {
+        const RETRIES: &[Duration] = &[Duration::from_millis(1)];
+        let playing = Playing::start(record(Some("old"), None, false), RETRIES, Duration::from_millis(10), 2).await;
+        answer(&playing.server, "/api/get", wiremock::ResponseTemplate::new(503)).await;
+        let (_, rx) = playing.add_duration().await;
+        // Initial attempt, one retry, two rechecks.
+        wait_requests(&playing.server, 4).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!rx.has_changed().unwrap(), "Error must not replace shown lyrics");
+        assert_eq!(playing.server.received_requests().await.unwrap().len(), 4);
+        playing.stop().await;
+    }
+
+    #[tokio::test]
+    async fn late_duration_recheck_after_network_failure_can_replace_lyrics() {
+        let playing = Playing::start(record(Some("old"), None, false), &[], Duration::from_millis(50), 3).await;
+        wiremock::Mock::given(wiremock::matchers::path("/api/get"))
+            .respond_with(wiremock::ResponseTemplate::new(503)).up_to_n_times(1).expect(1)
+            .mount(&playing.server).await;
+        answer(&playing.server, "/api/get", json(record(Some("new"), None, false))).await;
+        let (before, mut rx) = playing.add_duration().await;
+        tokio::time::timeout(Duration::from_secs(3), rx.changed()).await.unwrap().unwrap();
+        let next = rx.borrow_and_update().clone();
+        assert_ne!(next.lyrics, before.lyrics);
+        assert!(matches!(next.lyrics, LyricsStatus::Ready(_)), "{:?}", next.lyrics);
+        playing.stop().await;
+    }
+
+    #[tokio::test]
+    async fn late_duration_recheck_never_publishes_after_track_change() {
+        let playing = Playing::start(record(Some("old"), None, false), &[], Duration::ZERO, 0).await;
+        answer(&playing.server, "/api/get", json(record(Some("stale"), None, false)).set_delay(Duration::from_millis(100))).await;
+        std::fs::create_dir_all(playing.root.path().join("lyrics")).unwrap();
+        std::fs::write(playing.root.path().join("lyrics/Artist - Other.lrc"), "[00:01.00]other").unwrap();
+        playing.add_duration().await;
+        wait_requests(&playing.server, 1).await;
+        playing.tx.send(PlaybackEvent::System(Some(song("Other")))).await.unwrap();
+        wait_for(&playing.ctx.hub, |s| s.track_key.as_deref() == Some("artist|other") && s.roman.is_some()).await;
+        let expected = playing.ctx.hub.current();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(playing.ctx.hub.current(), expected);
+        playing.stop().await;
+    }
+
+    #[tokio::test]
+    async fn reload_and_duration_jump_still_show_loading_after_late_duration() {
+        for reload in [true, false] {
+            let playing = Playing::start(record(Some("old"), None, false), &[], Duration::ZERO, 0).await;
+            answer(&playing.server, "/api/get", json(record(Some("old"), None, false)).set_delay(Duration::from_secs(1))).await;
+            playing.add_duration().await;
+            let event = if reload {
+                PlaybackEvent::ReloadLyrics { track_key: "artist|song".into() }
+            } else {
+                let mut longer = song("Song");
+                longer.track.duration_ms = Some(262_000);
+                PlaybackEvent::System(Some(longer))
+            };
+            playing.tx.send(event).await.unwrap();
+            wait_for(&playing.ctx.hub, |s| s.lyrics == LyricsStatus::Loading && s.roman.is_none()).await;
+            playing.stop().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn late_duration_with_nothing_shown_still_loads() {
+        use crate::model::LyricsResult;
+        for (status, shown) in [
+            (404, LyricsStatus::Ready(LyricsResult::NotFound)),
+            (503, LyricsStatus::Error),
+        ] {
+            let server = wiremock::MockServer::start().await;
+            answer(&server, "/api/search", wiremock::ResponseTemplate::new(status)).await;
+            let root = tempfile::tempdir().unwrap();
+            let ctx = test_ctx(root.path(), &server.uri());
+            let (tx, rx) = mpsc::channel(16);
+            let pipeline = tokio::spawn(run_pipeline_with_delays(ctx.clone(), rx, &[], Duration::ZERO, 0));
+            tx.send(PlaybackEvent::System(Some(untimed("Song")))).await.unwrap();
+            wait_for(&ctx.hub, |s| s.lyrics == shown).await;
+            server.reset().await;
+            answer(&server, "/api/get", json(record(Some("new"), None, false)).set_delay(Duration::from_millis(200))).await;
+            tx.send(PlaybackEvent::System(Some(song("Song")))).await.unwrap();
+            wait_for(&ctx.hub, |s| s.lyrics == LyricsStatus::Loading).await;
+            wait_for(&ctx.hub, |s| matches!(s.lyrics, LyricsStatus::Ready(LyricsResult::Synced(_)))).await;
+            drop(tx);
+            pipeline.await.unwrap();
+        }
+    }
 }
