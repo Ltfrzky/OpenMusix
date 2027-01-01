@@ -305,8 +305,10 @@ pub fn forget_track_inner(ctx: &AppCtx, key: &str) -> Result<Settings, String> {
 }
 
 #[tauri::command]
-pub fn forget_track(ctx: Ctx<'_>, key: String) -> Result<Settings, String> {
-    forget_track_inner(&ctx, &key)
+pub fn forget_track(app: AppHandle, ctx: Ctx<'_>, key: String) -> Result<Settings, String> {
+    let settings = forget_track_inner(&ctx, &key)?;
+    let _ = app.emit(HIDDEN_TRACKS_EVENT, &settings.hidden_tracks);
+    Ok(settings)
 }
 
 /// The panel keeps its own settings copy, so tell it about every change to the list.

@@ -199,6 +199,58 @@ test("an older settings reply cannot undo a hotkey toggle", async () => {
   expect(view.queryByRole("button", { name: "Forget other - song" })).toBeNull();
 });
 
+test("a hidden-tracks event wins over a pending Forget reply", async () => {
+  type Saved = Awaited<ReturnType<typeof api.getSettings>>;
+  let resolve!: (saved: Saved) => void;
+  vi.mocked(api.forgetTrack).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  const view = render(App);
+  releaseListen();
+  await tick();
+  receiveSnapshot(playing);
+  await fireEvent.click(view.getByRole("button", { name: "Settings" }));
+  await fireEvent.click(view.getByRole("button", { name: "Forget a - b" }));
+  receiveHiddenTracks(["artist|song"]);
+  receiveSnapshot({ ...playing, lyricsHidden: true });
+  await tick();
+  resolve({ ...settings, trackOffsetsMs: {} } as Saved);
+  await tick();
+  expect(view.getByRole("button", { name: "Forget artist - song" })).toBeTruthy();
+  expect(view.queryByRole("button", { name: "Forget other - song" })).toBeNull();
+  expect(view.queryByRole("button", { name: "Forget a - b" })).toBeNull();
+  await fireEvent.click(view.getByRole("button", { name: "Live" }));
+  expect((view.getByRole("checkbox", { name: "Hide lyrics for this song" }) as HTMLInputElement).checked).toBe(true);
+});
+
+test.each(["startup", "settings"])("a hidden-tracks event during loading survives a stale %s reply", async (source) => {
+  type Saved = Awaited<ReturnType<typeof api.getSettings>>;
+  let resolveStartup!: (saved: Saved) => void;
+  let resolveSettings!: (saved: Saved) => void;
+  vi.mocked(api.getSettings).mockImplementationOnce(() => new Promise((done) => { resolveStartup = done; }));
+  const view = render(App);
+  releaseListen();
+  await tick();
+  if (source === "settings") {
+    vi.mocked(api.getSettings).mockImplementationOnce(() => new Promise((done) => { resolveSettings = done; }));
+  }
+  await fireEvent.click(view.getByRole("button", { name: source === "settings" ? "Settings" : "Live" }));
+  receiveHiddenTracks(["artist|song"]);
+  await tick();
+  (source === "settings" ? resolveSettings : resolveStartup)(settings as Saved);
+  await tick();
+  if (source === "startup") {
+    // Inspect the installed startup state without replacing it with another settings read.
+    vi.mocked(api.getSettings).mockImplementationOnce(() => new Promise(() => {}));
+    await fireEvent.click(view.getByRole("button", { name: "Settings" }));
+  }
+  expect(view.getByRole("button", { name: "Forget artist - song" })).toBeTruthy();
+  expect(view.queryByRole("button", { name: "Forget other - song" })).toBeNull();
+  if (source === "settings") {
+    resolveStartup(settings as Saved);
+    await tick();
+    expect(view.getByRole("button", { name: "Forget artist - song" })).toBeTruthy();
+  }
+});
+
 test("style tabs preview and edit independently of the live layout", async () => {
   vi.useFakeTimers();
   vi.mocked(api.setMode).mockClear();
