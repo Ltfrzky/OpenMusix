@@ -707,10 +707,16 @@ mod tests {
             let playing = Playing::start(record(Some("old"), None, false), &[], Duration::ZERO, 0).await;
             answer(&playing.server, "/api/get", json(exact)).await;
             answer(&playing.server, "/api/search", wiremock::ResponseTemplate::new(503)).await;
-            let (_, rx) = playing.add_duration().await;
+            let (before, rx) = playing.add_duration().await;
             wait_requests(&playing.server, 2).await;
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            assert!(!rx.has_changed().unwrap(), "incomplete result must not replace shown lyrics");
+            // The lookup task owns a clone of the service until it returns, after its publish decision.
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while Arc::strong_count(&playing.ctx.lyrics) > 1 { tokio::task::yield_now().await; }
+            }).await.expect("recheck finished");
+            let after = playing.ctx.hub.current();
+            assert_eq!(after.lyrics, before.lyrics, "incomplete result must not replace shown lyrics");
+            assert_eq!(after.roman, before.roman);
+            assert!(!rx.has_changed().unwrap());
             assert!(playing.ctx.lyrics.cache.get("artist|song", Some(200_000), std::time::SystemTime::now()).is_none());
             playing.stop().await;
         }
