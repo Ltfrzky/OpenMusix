@@ -28,7 +28,7 @@ const settings: Settings = {
 };
 
 test("disconnect failures appear while still connected", async () => {
-  vi.mocked(api.spotifyStatus).mockResolvedValueOnce({ connected: true, clientIdSet: true, redirectUri: "" });
+  vi.mocked(api.spotifyStatus).mockResolvedValueOnce({ connected: true, clientIdSet: true, redirectUri: "", revoked: false });
   vi.mocked(api.spotifyDisconnect).mockRejectedValueOnce("Disconnect unavailable");
   const { findByRole, findByText } = render(SpotifySetup, { settings, onSave: vi.fn(async () => null) });
   await fireEvent.click(await findByRole("button", { name: "Disconnect" }));
@@ -274,4 +274,52 @@ test("a failure to open the dashboard appears inline and clears on the next try"
   expect((await view.findByRole("alert")).textContent).toBe("Could not open the dashboard. No browser found");
   await fireEvent.click(link);
   expect(view.queryByRole("alert")).toBeNull();
+});
+
+const revokedMessage = "Spotify access expired or was revoked. Press Connect again.";
+const revokedStatus = { connected: false, clientIdSet: true, redirectUri: "", revoked: true };
+
+test("a revocation from before mounting is announced and keeps the Client ID", async () => {
+  vi.mocked(api.spotifyStatus).mockResolvedValueOnce(revokedStatus);
+  const view = render(SpotifySetup, { settings: clientSettings, onSave: async () => null });
+  expect((await view.findByRole("alert")).textContent).toBe(revokedMessage);
+  expect((view.getByRole("textbox", { name: "Client ID" }) as HTMLInputElement).value).toBe("a".repeat(32));
+});
+
+test("a revocation while mounted appears on the status event", async () => {
+  vi.mocked(api.spotifyStatus).mockResolvedValueOnce({ ...revokedStatus, connected: true, revoked: false });
+  const view = render(SpotifySetup, { settings: clientSettings, onSave: async () => null });
+  await view.findByRole("button", { name: "Disconnect" });
+  vi.mocked(api.spotifyStatus).mockResolvedValueOnce(revokedStatus);
+  vi.mocked(onSpotifyStatus).mock.calls.at(-1)![0](false);
+  expect((await view.findByRole("alert")).textContent).toBe(revokedMessage);
+});
+
+test("no revocation notice on a fresh or disconnected card", async () => {
+  vi.mocked(api.spotifyStatus).mockResolvedValueOnce({ ...revokedStatus, revoked: false });
+  const view = render(SpotifySetup, { settings, onSave: async () => null });
+  await tick();
+  await tick();
+  expect(view.queryByText(revokedMessage)).toBeNull();
+});
+
+test("starting a new login clears the revocation notice, also after Cancel", async () => {
+  vi.mocked(api.spotifyStatus).mockResolvedValueOnce(revokedStatus);
+  const view = render(SpotifySetup, { settings: clientSettings, onSave: async () => null });
+  await view.findByText(revokedMessage);
+  await fireEvent.click(view.getByRole("button", { name: "Connect" }));
+  await tick();
+  expect(view.queryByText(revokedMessage)).toBeNull();
+  await fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+  expect(view.queryByText(revokedMessage)).toBeNull();
+});
+
+test("the revocation notice stays when no new login could start", async () => {
+  vi.mocked(api.spotifyStatus).mockResolvedValueOnce(revokedStatus);
+  vi.mocked(api.spotifyConnect).mockRejectedValueOnce("Connect failed");
+  const view = render(SpotifySetup, { settings: clientSettings, onSave: async () => null });
+  await view.findByText(revokedMessage);
+  await fireEvent.click(view.getByRole("button", { name: "Connect" }));
+  expect(await view.findByText("Connect failed")).toBeTruthy();
+  expect(view.getByText(revokedMessage)).toBeTruthy();
 });
