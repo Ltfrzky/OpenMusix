@@ -96,3 +96,52 @@ test("before the first lyric, the first line keeps its dimmed look", () => {
   expect(first.style.transform).toBe("scale(0.82)");
   expect(first.style.opacity).toBe("0.55");
 });
+
+const plainProps = {
+  ...props, lines: [], index: -1, message: "No synced lyrics", plainText: "one\ntwo",
+  track: { ...props.track, durationMs: 100000 }, positionMs: 0,
+};
+/** Fake layout: a 1000px stage (720px between the fades) and the lyrics starting 200px into the block. */
+function plainLayout(container: Element, textHeight: number) {
+  Object.defineProperty(container.querySelector(".om-focus")!, "clientHeight", { configurable: true, value: 1000 });
+  geometry(container.querySelector(".plain-window")!, 200, 0);
+  geometry(container.querySelector(".plain")!, 0, textHeight);
+  resize();
+  return tick();
+}
+const shift = (container: Element) => container.querySelector<HTMLElement>(".plain")!.style.transform;
+
+test("plain lyrics that fit stay centred and still", async () => {
+  const { container } = render(FocusView, { ...plainProps, positionMs: 50000 });
+  await plainLayout(container, 520);
+  expect(container.querySelector(".info.tall")).toBeNull();
+  expect(shift(container)).toBe("");
+});
+
+test.each([null, ["one roman", "two roman"]])("long plain lyrics scroll with playback (roman=%s)", async (roman) => {
+  const base = { ...plainProps, roman };
+  const { container, rerender } = render(FocusView, base);
+  await plainLayout(container, 1520);
+  expect(container.querySelector(".info.tall")).not.toBeNull();
+  expect(shift(container)).toBe("translateY(0px)");
+  for (const [positionMs, y] of [[-500, 0], [50000, -500], [100000, -1000], [120000, -1000]]) {
+    await rerender({ ...base, positionMs });
+    expect(shift(container)).toBe(`translateY(${y}px)`);
+  }
+});
+
+test("long plain lyrics stay at the top without a duration", async () => {
+  const { container } = render(FocusView, { ...plainProps, positionMs: 50000, track: { ...props.track, durationMs: null } });
+  await plainLayout(container, 1520);
+  expect(container.querySelector(".info.tall")).not.toBeNull();
+  expect(shift(container)).toBe("translateY(0px)");
+});
+
+test("plain lyrics are re-measured on resize", async () => {
+  const { container } = render(FocusView, { ...plainProps, positionMs: 100000 });
+  await plainLayout(container, 1520);
+  expect(observe).toHaveBeenCalledWith(container.querySelector(".plain"));
+  await plainLayout(container, 300);
+  expect(container.querySelector(".info.tall")).toBeNull();
+  expect(shift(container)).toBe("");
+});
