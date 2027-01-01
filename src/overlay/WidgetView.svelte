@@ -43,7 +43,7 @@
     </div>
   </div>
   {#if visible.length}
-    <div class="lines">
+    <div class="lines synced">
       <!-- Keyed by absolute line index: lines already on screen stay put, only the new one enters. -->
       {#each visible as line, i (start + i)}
         <p class="om-line" class:current={i === 0 && index >= 0}>
@@ -82,6 +82,11 @@
     max-width: stretch;
     box-sizing: border-box;
     bottom: 12px;
+    /* 12px bottom + 2px top: the stock 3-line card is 186px tall on the 600x200 source. */
+    max-height: calc(100% - 14px);
+    overflow: clip;
+    display: flex;
+    flex-direction: column;
   }
   .om-widget {
     padding: 14px 18px 16px;
@@ -96,6 +101,7 @@
   }
   .head {
     display: flex;
+    flex-shrink: 0;
     align-items: center;
     gap: 12px;
   }
@@ -129,8 +135,20 @@
   }
   .lines {
     margin-top: 10px;
+    min-height: 0;
+  }
+  .lines.synced {
+    /* Rows that do not fit move intact to an off-card column. Only the card clips,
+       leaving text shadows free to extend beyond the lines box. */
+    display: flex;
+    flex-flow: column wrap;
+    column-gap: 100vw;
+    align-content: flex-start;
   }
   .om-line {
+    width: 100%;
+    box-sizing: border-box;
+    flex-shrink: 0;
     margin: 0;
     padding: 2px 0;
     font-size: var(--om-size);

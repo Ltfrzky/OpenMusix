@@ -23,9 +23,43 @@ test("Widget geometry has zero specificity so plain custom CSS can resize, move 
   expect(card).not.toMatch(/max-width:\s*\d+(?:\.\d+)?px\s*;/);
   for (const [, selector, declarations] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     if (selector.includes(".om-widget") && selector.trim() !== ":where(.om-widget)") {
-      expect(declarations).not.toMatch(/(?:^|;)\s*(?:position|left|right|bottom|width|box-sizing|max-width)\s*:/);
+      expect(declarations).not.toMatch(/(?:^|;)\s*(?:position|left|right|bottom|width|box-sizing|max-width|max-height|overflow|display|flex-direction)\s*:/);
     }
   }
+});
+
+test("Widget keeps its header inside short sources and clips whole upcoming synced rows without clipping lyric shadows", () => {
+  const source = readFileSync(new URL("./WidgetView.svelte", import.meta.url), "utf8");
+  const css = compile(source, { filename: "WidgetView.svelte" }).css!.code;
+  const card = /:where\(\.om-widget\)\s*\{([^}]+)\}/.exec(css)![1];
+  // 14px, not 24px: a 12px top inset would drop the third short line on a 600x200 source.
+  expect(card).toMatch(/max-height:\s*calc\(100% - 14px\);/);
+  expect(card).toMatch(/overflow:\s*clip;/);
+  expect(card).toMatch(/display:\s*flex;/);
+  expect(card).toMatch(/flex-direction:\s*column;/);
+  // A maximum, rather than a fixed height, preserves compact cards when all rows fit.
+  expect(card).not.toMatch(/(?:^|;)\s*height\s*:/);
+
+  const head = /\.head[^{}]*\{([^}]+)\}/.exec(css)![1];
+  expect(head).toMatch(/flex-shrink:\s*0;/);
+  const lines = /\.lines[^{}]*\{([^}]+)\}/.exec(css)![1];
+  expect(lines).toMatch(/min-height:\s*0;/);
+  const synced = /\.lines\.synced[^{}]*\{([^}]+)\}/.exec(css)![1];
+  expect(synced).toMatch(/display:\s*flex;/);
+  expect(synced).toMatch(/flex-flow:\s*column wrap;/);
+  expect(synced).toMatch(/column-gap:\s*100vw;/);
+  expect(synced).toMatch(/align-content:\s*flex-start;/);
+  const line = /\.om-line[^{}]*\{([^}]+)\}/.exec(css)![1];
+  expect(line).toMatch(/width:\s*100%;/);
+  expect(line).toMatch(/box-sizing:\s*border-box;/);
+  expect(line).toMatch(/flex-shrink:\s*0;/);
+  // Only the card clips: the lines box must allow shadows to extend into its padding.
+  expect(lines + synced).not.toMatch(/overflow(?:-[xy])?\s*:/);
+  expect(lines).not.toMatch(/display:\s*flex;/);
+  const [syncedBlock, fallbackBlock] = source.split('{:else if message || plainText}');
+  expect(syncedBlock).toContain('class="lines synced"');
+  expect(fallbackBlock).toContain('class="lines"');
+  expect(fallbackBlock).not.toContain('class="lines synced"');
 });
 
 test("Monitor previews Widget on the full 1920x1080 canvas at the same position as Focus", () => {
