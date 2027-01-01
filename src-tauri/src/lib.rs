@@ -85,6 +85,7 @@ pub fn run() {
                 (&s.hotkey, HotkeyAction::ToggleMode),
                 (&s.nudge_earlier_hotkey, HotkeyAction::NudgeEarlier),
                 (&s.nudge_later_hotkey, HotkeyAction::NudgeLater),
+                (&s.hide_lyrics_hotkey, HotkeyAction::ToggleHidden),
             ] {
                 if let Err(e) = shell::register_hotkey(&handle, None, key, action) {
                     tracing::warn!("hotkey {key} unavailable: {e}");
@@ -165,6 +166,7 @@ pub fn run() {
             commands::nudge_track_offset,
             commands::reset_track_offset,
             commands::forget_track,
+            commands::set_track_hidden,
             commands::get_server_status,
             commands::restart_server,
             commands::clear_lyrics_cache,

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { Mode, ServerStatus, Settings, Snapshot, Style } from "../lib/types";
-  import { api, onServerStatus, onSnapshot } from "./api";
+  import { api, onHiddenTracks, onServerStatus, onSnapshot } from "./api";
   import NowPlayingCard from "./NowPlayingCard.svelte";
   import Monitor from "./Monitor.svelte";
   import ModeToggle from "./ModeToggle.svelte";
@@ -32,6 +32,8 @@
     // Register listeners first, then read current state: an event fired in between is never lost.
     const snapOff = onSnapshot((s) => (snapshot = s));
     const serverOff = onServerStatus((s) => (server = s));
+    // The hide hotkey changes this list in the backend; edit() keeps older replies from undoing it.
+    const hiddenOff = onHiddenTracks((hiddenTracks) => edit({ hiddenTracks }));
     let attempt = 0;
     loadStartup = () => {
       const request = ++attempt;
@@ -53,7 +55,7 @@
       }).catch((e) => {
         if (current()) actionError = `Could not load server status: ${String(e)}`;
       });
-      api.getSettings().then((s) => {
+      hiddenOff.then(() => api.getSettings()).then((s) => {
         if (current() && settings === before) settings = s;
       }).catch((e) => {
         if (current() && settings === before) {
@@ -65,7 +67,7 @@
     loadStartup();
     return () => {
       attempt++;
-      [snapOff, serverOff].forEach((p) => p.then((off) => off(), () => {}));
+      [snapOff, serverOff, hiddenOff].forEach((p) => p.then((off) => off(), () => {}));
     };
   });
 
@@ -155,11 +157,14 @@
       actionError = String(e);
     }
   }
-  function hideLyrics(hidden: boolean) {
-    if (!settings || !snapshot?.trackKey) return Promise.resolve(null);
-    const key = snapshot.trackKey;
-    const others = settings.hiddenTracks.filter((k) => k !== key);
-    return save({ hiddenTracks: hidden ? [...others, key] : others });
+  async function hideLyrics(hidden: boolean) {
+    if (!snapshot?.trackKey) return null;
+    try {
+      await api.setTrackHidden(snapshot.trackKey, hidden);
+      return null;
+    } catch (e) {
+      return String(e);
+    }
   }
   function setStyle(mode: Mode, s: Style) {
     if (!settings) return;

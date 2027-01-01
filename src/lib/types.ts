@@ -92,6 +92,7 @@ export interface Settings {
   hotkey: string;
   nudgeEarlierHotkey: string;
   nudgeLaterHotkey: string;
+  hideLyricsHotkey: string;
   mode: Mode;
   globalOffsetMs: number;
   trackOffsetsMs: Record<string, number>;

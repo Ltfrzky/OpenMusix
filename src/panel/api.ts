@@ -9,6 +9,7 @@ export const api = {
   setMode: (mode: Mode) => invoke<void>("set_mode", { mode }),
   nudge: (deltaMs: number) => invoke<number>("nudge_track_offset", { deltaMs }),
   forgetTrack: (key: string) => invoke<Settings>("forget_track", { key }),
+  setTrackHidden: (key: string, hidden: boolean) => invoke<void>("set_track_hidden", { key, hidden }),
   resetTrackOffset: () => invoke<void>("reset_track_offset"),
   serverStatus: () => invoke<ServerStatus>("get_server_status"),
   restartServer: () => invoke<ServerStatus>("restart_server"),
@@ -31,6 +32,10 @@ export function onPackProgress(cb: (p: { id: RomanLang; pct: number }) => void):
 }
 export function onPacksChanged(cb: (p: PackInfo[]) => void): Promise<UnlistenFn> {
   return listen<PackInfo[]>("packs-changed", (e) => cb(e.payload));
+}
+
+export function onHiddenTracks(cb: (keys: string[]) => void): Promise<UnlistenFn> {
+  return listen<string[]>("hidden-tracks", (e) => cb(e.payload));
 }
 
 export interface SpotifyStatus {
