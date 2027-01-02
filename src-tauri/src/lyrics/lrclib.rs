@@ -17,12 +17,12 @@ pub enum LyricsError {
 #[derive(Debug)]
 pub struct LookupResult {
     pub result: LyricsResult,
-    /// False when a failed search prevented checking for a synced upgrade.
+    /// False when a failed search prevented checking for a synced upgrade, so the result is incomplete.
     pub cacheable: bool,
 }
 
 impl LookupResult {
-    fn complete(result: LyricsResult) -> Self { Self { result, cacheable: true } }
+    pub(super) fn complete(result: LyricsResult) -> Self { Self { result, cacheable: true } }
 }
 
 pub fn user_agent() -> String {

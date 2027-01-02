@@ -201,13 +201,13 @@ async fn run_pipeline_with_delays(
                 let is_current = || latest.load(Ordering::SeqCst) == my_gen;
                 let mut result = lyrics.resolve_until(&now.track, is_current, retry_delays).await;
                 let mut rechecks = 0;
-                while let Some(status) = result {
+                while let Some((status, complete)) = result {
                     if !is_current() { return; }
                     let offline = status == LyricsStatus::Error;
                     c.hub.modify(|s| {
-                        // A failed recheck never replaces kept lyrics, and an identical result
-                        // keeps its romanization.
-                        if is_current() && !(keep && offline) && s.lyrics != status {
+                        // A failed or incomplete recheck never replaces kept lyrics, and an identical
+                        // result keeps its romanization.
+                        if is_current() && (complete || !keep) && s.lyrics != status {
                             s.lyrics = status;
                             s.roman = None;
                             s.roman_missing.clear();
@@ -698,6 +698,50 @@ mod tests {
             wait_for(&playing.ctx.hub, |s| s.lyrics == LyricsStatus::Loading && s.roman.is_none()).await;
             playing.stop().await;
         }
+    }
+
+    #[tokio::test]
+    async fn late_duration_incomplete_recheck_keeps_lyrics() {
+        // A plain-only or instrumental exact match whose search for a synced copy fails.
+        for exact in [record(None, Some("plain words"), false), record(None, None, true)] {
+            let playing = Playing::start(record(Some("old"), None, false), &[], Duration::ZERO, 0).await;
+            answer(&playing.server, "/api/get", json(exact)).await;
+            answer(&playing.server, "/api/search", wiremock::ResponseTemplate::new(503)).await;
+            let (before, rx) = playing.add_duration().await;
+            wait_requests(&playing.server, 2).await;
+            // The lookup task owns a clone of the service until it returns, after its publish decision.
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while Arc::strong_count(&playing.ctx.lyrics) > 1 { tokio::task::yield_now().await; }
+            }).await.expect("recheck finished");
+            let after = playing.ctx.hub.current();
+            assert_eq!(after.lyrics, before.lyrics, "incomplete result must not replace shown lyrics");
+            assert_eq!(after.roman, before.roman);
+            assert!(!rx.has_changed().unwrap());
+            assert!(playing.ctx.lyrics.cache.get("artist|song", Some(200_000), std::time::SystemTime::now()).is_none());
+            playing.stop().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn incomplete_result_shows_on_first_lookup_and_reload() {
+        use crate::model::LyricsResult;
+        let plain = |text: &str| LyricsStatus::Ready(LyricsResult::PlainOnly(text.into()));
+        let server = wiremock::MockServer::start().await;
+        answer(&server, "/api/get", json(record(None, Some("first"), false))).await;
+        answer(&server, "/api/search", wiremock::ResponseTemplate::new(503)).await;
+        let root = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(root.path(), &server.uri());
+        let (tx, rx) = mpsc::channel(16);
+        let pipeline = tokio::spawn(run_pipeline_with_delays(ctx.clone(), rx, &[], Duration::ZERO, 0));
+        tx.send(PlaybackEvent::System(Some(song("Song")))).await.unwrap();
+        wait_for(&ctx.hub, |s| s.lyrics == plain("first")).await;
+        server.reset().await;
+        answer(&server, "/api/get", json(record(None, Some("reloaded"), false))).await;
+        answer(&server, "/api/search", wiremock::ResponseTemplate::new(503)).await;
+        tx.send(PlaybackEvent::ReloadLyrics { track_key: "artist|song".into() }).await.unwrap();
+        wait_for(&ctx.hub, |s| s.lyrics == plain("reloaded")).await;
+        drop(tx);
+        pipeline.await.unwrap();
     }
 
     #[tokio::test]
