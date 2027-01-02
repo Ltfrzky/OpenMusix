@@ -89,6 +89,8 @@
         }
       }
       await api.spotifyConnect();
+      // The login has started, which clears the notice even if this wait was cancelled.
+      if (status) status.revoked = false;
       if (attempt !== connectAttempt) return;
       waitingTimer = setTimeout(() => {
         clearWaiting();
@@ -152,6 +154,9 @@
       <button class="btn ghost" onclick={disconnect}>Disconnect</button>
     </div>
   {:else}
+    {#if status?.revoked && !waiting}
+      <p class="hint err revoked" role="alert">Spotify access expired or was revoked. Press Connect again.</p>
+    {/if}
     <ol>
       <li>Open <a class="mono" href={dashboardUrl} draggable="false" onclick={openDashboard} onauxclick={(e) => e.preventDefault()}>developer.spotify.com/dashboard</a>, sign in and choose <strong>Create app</strong>.</li>
       <li>
@@ -327,5 +332,8 @@
   }
   .err {
     margin-top: var(--sp-2);
+  }
+  .revoked {
+    margin: 0 0 var(--sp-4);
   }
 </style>

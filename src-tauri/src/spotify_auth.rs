@@ -6,6 +6,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, watch};
@@ -83,6 +84,8 @@ pub struct SpotifyAuth {
     pending: Mutex<Option<Pending>>,
     access: Mutex<Option<Access>>,
     connected: watch::Sender<bool>,
+    /// Set when Spotify rejects the saved login, until the user starts over.
+    revoked: AtomicBool,
     failures: broadcast::Sender<String>,
 }
 
@@ -120,6 +123,7 @@ impl SpotifyAuth {
             pending: Mutex::new(None),
             access: Mutex::new(None),
             connected: watch::Sender::new(connected),
+            revoked: AtomicBool::new(false),
             failures: broadcast::Sender::new(4),
         }
     }
@@ -146,6 +150,10 @@ impl SpotifyAuth {
         *self.connected.borrow()
     }
 
+    pub fn is_revoked(&self) -> bool {
+        self.revoked.load(Ordering::Relaxed)
+    }
+
     pub fn watch_connected(&self) -> watch::Receiver<bool> {
         self.connected.subscribe()
     }
@@ -155,6 +163,7 @@ impl SpotifyAuth {
         // A new login also supersedes callbacks and polls from the previous session.
         let mut generation = self.generation();
         *generation += 1;
+        self.revoked.store(false, Ordering::Relaxed);
         let verifier = new_verifier();
         let state = new_verifier()[..24].to_string();
         let url = authorize_url(client_id, port, &pkce_challenge(&verifier), &state);
@@ -166,6 +175,7 @@ impl SpotifyAuth {
     pub fn disconnect(&self) -> u64 {
         let mut generation = self.generation.lock().unwrap();
         *generation += 1;
+        self.revoked.store(false, Ordering::Relaxed);
         self.disconnect_inner();
         *generation
     }
@@ -187,6 +197,17 @@ impl SpotifyAuth {
         let mut generation = self.generation();
         if *generation == expected {
             *generation += 1;
+            self.disconnect_inner();
+        }
+    }
+
+    /// Disconnect because Spotify rejected the refresh token, unless that session is already gone.
+    fn disconnect_revoked(&self, expected: u64) {
+        let mut generation = self.generation();
+        if *generation == expected {
+            *generation += 1;
+            // Before disconnecting: the panel reads this as soon as it hears of the disconnect.
+            self.revoked.store(true, Ordering::Relaxed);
             self.disconnect_inner();
         }
     }
@@ -215,7 +236,10 @@ impl SpotifyAuth {
         }
         *self.access.lock().unwrap() =
             Some(Access { token: t.access_token.clone(), expires_at: Instant::now() + Duration::from_secs(t.expires_in) });
-        if login { self.connected.send_replace(true); }
+        if login {
+            self.revoked.store(false, Ordering::Relaxed);
+            self.connected.send_replace(true);
+        }
         Ok(t.access_token)
     }
 
@@ -237,7 +261,7 @@ impl SpotifyAuth {
         match self.token_request(&form).await {
             Ok(t) => self.store(t, expected, false),
             Err(AuthError::Revoked) => {
-                self.disconnect_generation(expected);
+                self.disconnect_revoked(expected);
                 Err(AuthError::Revoked)
             }
             Err(e) => Err(e),
@@ -486,6 +510,62 @@ mod tests {
         assert!(c.get(&format!("code=x&state={}", c.state)).await.contains("Spotify connected"));
         assert!(c.auth.is_connected());
         assert!(c.failures.try_recv().is_err());
+    }
+
+    // Needs a stored refresh token, and only Windows CI is sure to have a credential store.
+    #[cfg(windows)]
+    #[tokio::test] async fn only_a_rejected_refresh_flags_the_session_as_revoked() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        let server = MockServer::start().await;
+        let mut auth = SpotifyAuth::with_keyring_user("test-revoked");
+        auth.token_url = server.uri();
+        let auth = std::sync::Arc::new(auth);
+        let connect = || {
+            auth.keyring_entry().unwrap().set_password("refresh").unwrap();
+            auth.force_connected();
+        };
+        let reply = async |response: ResponseTemplate| {
+            server.reset().await;
+            Mock::given(method("POST")).respond_with(response).mount(&server).await;
+        };
+        let rejected = || ResponseTemplate::new(400).set_body_string(r#"{"error":"invalid_grant"}"#);
+        assert!(!auth.is_revoked(), "a fresh start is not a revocation");
+
+        connect();
+        reply(ResponseTemplate::new(500)).await;
+        assert!(matches!(auth.access_token("cid").await, Err(AuthError::Other(_))));
+        assert!(auth.is_connected() && !auth.is_revoked());
+
+        reply(rejected()).await;
+        assert!(matches!(auth.access_token("cid").await, Err(AuthError::Revoked)));
+        assert!(!auth.is_connected() && auth.is_revoked());
+
+        auth.begin("cid", 7878);
+        assert!(!auth.is_revoked(), "a new login clears it");
+
+        connect();
+        assert!(auth.access_token("cid").await.is_err());
+        auth.disconnect();
+        assert!(!auth.is_revoked(), "Disconnect clears it");
+
+        connect();
+        assert!(auth.access_token("cid").await.is_err());
+        let current = *auth.generation();
+        auth.store(TokenResponse { access_token: "new".into(), expires_in: 3600, refresh_token: None }, current, true).unwrap();
+        assert!(!auth.is_revoked(), "a successful login clears it");
+
+        auth.disconnect();
+        connect();
+        reply(rejected().set_delay(Duration::from_millis(200))).await;
+        let task_auth = auth.clone();
+        let task = tokio::spawn(async move { task_auth.access_token("cid").await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while server.received_requests().await.unwrap().is_empty() { tokio::task::yield_now().await; }
+        }).await.unwrap();
+        auth.begin("cid", 7878);
+        assert!(matches!(task.await.unwrap(), Err(AuthError::Revoked)));
+        assert!(!auth.is_revoked(), "a late reply for an older session is ignored");
+        auth.disconnect();
     }
 
     /// Credential Manager rejects secrets over 2560 bytes, which stands in for a failed store.

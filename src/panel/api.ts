@@ -39,6 +39,7 @@ export function onHiddenTracks(cb: (keys: string[]) => void): Promise<UnlistenFn
 }
 
 export interface SpotifyStatus {
+  revoked: boolean;
   connected: boolean;
   clientIdSet: boolean;
   redirectUri: string;

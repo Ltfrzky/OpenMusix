@@ -826,6 +826,7 @@ pub struct SpotifyStatus {
     connected: bool,
     client_id_set: bool,
     redirect_uri: String,
+    revoked: bool,
 }
 
 #[tauri::command]
@@ -835,6 +836,7 @@ pub fn spotify_status(ctx: Ctx<'_>) -> SpotifyStatus {
         connected: ctx.spotify.is_connected(),
         client_id_set: s.spotify_client_id.as_deref().is_some_and(|c| !c.trim().is_empty()),
         redirect_uri: crate::spotify_auth::redirect_uri(s.port),
+        revoked: ctx.spotify.is_revoked(),
     }
 }
 
