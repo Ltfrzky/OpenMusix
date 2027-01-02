@@ -71,11 +71,19 @@
   .plain-line {
     display: block;
   }
-  .om-widget {
+  :global(:where(.om-widget)) {
     position: absolute;
     left: 12px;
+    /* Keep the card compact when custom CSS moves `left`, while fitting insets and margins.
+       Auto margins can still center the card. */
     right: 12px;
+    width: min(576px, calc(100% - 24px));
+    max-width: -webkit-fill-available;
+    max-width: stretch;
+    box-sizing: border-box;
     bottom: 12px;
+  }
+  .om-widget {
     padding: 14px 18px 16px;
     text-align: var(--om-align);
     text-shadow: var(--om-shadow);
