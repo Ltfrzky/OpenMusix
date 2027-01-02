@@ -10,12 +10,14 @@ let receiveSnapshot: (s: Snapshot) => void;
 let receiveServerStatus: (s: ServerStatus) => void;
 const settings = {
   apiToken: "a".repeat(64),
-  port: 7878, hotkey: "Ctrl+Alt+L", nudgeEarlierHotkey: "", nudgeLaterHotkey: "", mode: "widget", globalOffsetMs: 0, trackOffsetsMs: { "a|b": 300 }, hiddenTracks: ["other|song"],
+  port: 7878, hotkey: "Ctrl+Alt+L", nudgeEarlierHotkey: "", nudgeLaterHotkey: "", hideLyricsHotkey: "", mode: "widget", globalOffsetMs: 0, trackOffsetsMs: { "a|b": 300 }, hiddenTracks: ["other|song"],
   styles: { focus: PRESETS.spotlight, widget: PRESETS.glass }, showPlainLyrics: false, hideWhenIdle: false,
   startWithWindows: false, minimizeToTray: true, floatingWindow: false, spotifyClientId: null,
   romanize: { enabled: false, display: "below" },
 };
 const updateSettings = vi.fn(async (patch: object) => ({ ...settings, ...patch }));
+let receiveHiddenTracks: (keys: string[]) => void;
+const setTrackHidden = vi.fn(async (_key: string, _hidden: boolean) => {});
 vi.mock("./api", () => ({
   api: {
     getSnapshot: vi.fn(async () => { order.push("getSnapshot"); return null; }),
@@ -25,11 +27,13 @@ vi.mock("./api", () => ({
     spotifyStatus: vi.fn(async () => ({ connected: false })),
     listPacks: vi.fn(async () => []),
     updateSettings: (p: object) => updateSettings(p),
+    setTrackHidden: (key: string, hidden: boolean) => setTrackHidden(key, hidden),
     setMode: vi.fn(async () => {}),
     forgetTrack: vi.fn(async () => ({ ...settings, trackOffsetsMs: {} })),
   },
   onSnapshot: vi.fn((cb: (s: Snapshot) => void) => { receiveSnapshot = cb; return new Promise<() => void>((r) => { releaseListen = () => { order.push("listening"); r(() => {}); }; }); }),
   onServerStatus: vi.fn(async (cb: (s: ServerStatus) => void) => { receiveServerStatus = cb; return () => {}; }),
+  onHiddenTracks: vi.fn(async (cb: (keys: string[]) => void) => { receiveHiddenTracks = cb; return () => {}; }),
   onSpotifyStatus: vi.fn(async () => () => {}),
   onSpotifyError: vi.fn(async () => () => {}),
   onPackProgress: vi.fn(async () => () => {}),
@@ -40,7 +44,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => 0) }));
 import App from "./App.svelte";
 import { api } from "./api";
 
-beforeEach(() => { order.length = 0; updateSettings.mockReset().mockImplementation(async (patch: object) => ({ ...settings, ...patch })); });
+beforeEach(() => { order.length = 0; setTrackHidden.mockReset().mockImplementation(async () => {}); updateSettings.mockReset().mockImplementation(async (patch: object) => ({ ...settings, ...patch })); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 
@@ -124,24 +128,127 @@ test("failed mode changes show an error and preserve the previous mode", async (
 });
 
 
-test("hide toggle saves only hidden track keys and can restore the song", async () => {
+const playing: Snapshot = {
+  nowPlaying: { track: { title: "Song", artist: "Artist", album: null, durationMs: 200000, artUrl: null }, positionMs: 0, sampledAt: Date.now(), isPlaying: true, source: "system" },
+  lyrics: { status: "ready", result: { kind: "notFound" } }, trackKey: "artist|song", mode: "focus",
+  styles: settings.styles, globalOffsetMs: 0, trackOffsetMs: 0, lyricsHidden: false,
+  showPlainLyrics: false, hideWhenIdle: false, romanize: { enabled: false, display: "below" }, roman: null, romanMissing: [],
+} as Snapshot;
+
+test("hide toggle changes only the current song and can restore it", async () => {
   const { getByRole } = render(App);
   releaseListen();
   await tick();
-  const snapshot: Snapshot = {
-    nowPlaying: { track: { title: "Song", artist: "Artist", album: null, durationMs: 200000, artUrl: null }, positionMs: 0, sampledAt: Date.now(), isPlaying: true, source: "system" },
-    lyrics: { status: "ready", result: { kind: "notFound" } }, trackKey: "artist|song", mode: "focus",
-    styles: settings.styles, globalOffsetMs: 0, trackOffsetMs: 0, lyricsHidden: false,
-    showPlainLyrics: false, hideWhenIdle: false, romanize: { enabled: false, display: "below" }, roman: null, romanMissing: [],
-  };
-  receiveSnapshot(snapshot);
+  receiveSnapshot(playing);
   await tick();
   await fireEvent.click(getByRole("checkbox", { name: "Hide lyrics for this song" }));
-  expect(updateSettings).toHaveBeenLastCalledWith({ hiddenTracks: ["other|song", "artist|song"] });
-  receiveSnapshot({ ...snapshot, lyricsHidden: true });
+  expect(setTrackHidden).toHaveBeenLastCalledWith("artist|song", true);
+  receiveSnapshot({ ...playing, lyricsHidden: true });
   await tick();
   await fireEvent.click(getByRole("checkbox", { name: "Hide lyrics for this song" }));
-  expect(updateSettings).toHaveBeenLastCalledWith({ hiddenTracks: ["other|song"] });
+  expect(setTrackHidden).toHaveBeenLastCalledWith("artist|song", false);
+  // A whole list from the panel's copy could undo a hotkey toggle.
+  expect(updateSettings).not.toHaveBeenCalled();
+});
+
+test("a failed hide restores the checkbox and shows the error", async () => {
+  setTrackHidden.mockRejectedValueOnce("Disk full");
+  const view = render(App);
+  releaseListen();
+  await tick();
+  receiveSnapshot(playing);
+  await tick();
+  const checkbox = view.getByRole("checkbox", { name: "Hide lyrics for this song" }) as HTMLInputElement;
+  await fireEvent.click(checkbox);
+  await tick();
+  expect(checkbox.checked).toBe(false);
+  expect(view.getByText("Disk full")).toBeTruthy();
+});
+
+test("a hotkey toggle updates open Saved songs and survives hiding another song", async () => {
+  const view = render(App);
+  releaseListen();
+  await tick();
+  receiveSnapshot(playing);
+  await fireEvent.click(view.getByRole("button", { name: "Settings" }));
+  await tick();
+  expect(view.queryByRole("button", { name: "Forget artist - song" })).toBeNull();
+
+  receiveHiddenTracks(["artist|song", "other|song"]);
+  await tick();
+  expect(view.getByRole("button", { name: "Forget artist - song" })).toBeTruthy();
+
+  receiveSnapshot({ ...playing, trackKey: "c|d" });
+  await fireEvent.click(view.getByRole("button", { name: "Live" }));
+  await fireEvent.click(view.getByRole("checkbox", { name: "Hide lyrics for this song" }));
+  expect(setTrackHidden).toHaveBeenLastCalledWith("c|d", true);
+  expect(updateSettings).not.toHaveBeenCalled();
+});
+
+test("an older settings reply cannot undo a hotkey toggle", async () => {
+  const view = render(App);
+  releaseListen();
+  await tick();
+  let resolve!: () => void;
+  vi.mocked(api.getSettings).mockImplementationOnce(() => new Promise((done) => { resolve = () => done(settings as Awaited<ReturnType<typeof api.getSettings>>); }));
+  await fireEvent.click(view.getByRole("button", { name: "Settings" }));
+  receiveHiddenTracks(["artist|song"]);
+  resolve();
+  await tick();
+  expect(view.getByRole("button", { name: "Forget artist - song" })).toBeTruthy();
+  expect(view.queryByRole("button", { name: "Forget other - song" })).toBeNull();
+});
+
+test("a hidden-tracks event wins over a pending Forget reply", async () => {
+  type Saved = Awaited<ReturnType<typeof api.getSettings>>;
+  let resolve!: (saved: Saved) => void;
+  vi.mocked(api.forgetTrack).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  const view = render(App);
+  releaseListen();
+  await tick();
+  receiveSnapshot(playing);
+  await fireEvent.click(view.getByRole("button", { name: "Settings" }));
+  await fireEvent.click(view.getByRole("button", { name: "Forget a - b" }));
+  receiveHiddenTracks(["artist|song"]);
+  receiveSnapshot({ ...playing, lyricsHidden: true });
+  await tick();
+  resolve({ ...settings, trackOffsetsMs: {} } as Saved);
+  await tick();
+  expect(view.getByRole("button", { name: "Forget artist - song" })).toBeTruthy();
+  expect(view.queryByRole("button", { name: "Forget other - song" })).toBeNull();
+  expect(view.queryByRole("button", { name: "Forget a - b" })).toBeNull();
+  await fireEvent.click(view.getByRole("button", { name: "Live" }));
+  expect((view.getByRole("checkbox", { name: "Hide lyrics for this song" }) as HTMLInputElement).checked).toBe(true);
+});
+
+test.each(["startup", "settings"])("a hidden-tracks event during loading survives a stale %s reply", async (source) => {
+  type Saved = Awaited<ReturnType<typeof api.getSettings>>;
+  let resolveStartup!: (saved: Saved) => void;
+  let resolveSettings!: (saved: Saved) => void;
+  vi.mocked(api.getSettings).mockImplementationOnce(() => new Promise((done) => { resolveStartup = done; }));
+  const view = render(App);
+  releaseListen();
+  await tick();
+  if (source === "settings") {
+    vi.mocked(api.getSettings).mockImplementationOnce(() => new Promise((done) => { resolveSettings = done; }));
+  }
+  await fireEvent.click(view.getByRole("button", { name: source === "settings" ? "Settings" : "Live" }));
+  receiveHiddenTracks(["artist|song"]);
+  await tick();
+  (source === "settings" ? resolveSettings : resolveStartup)(settings as Saved);
+  await tick();
+  if (source === "startup") {
+    // Inspect the installed startup state without replacing it with another settings read.
+    vi.mocked(api.getSettings).mockImplementationOnce(() => new Promise(() => {}));
+    await fireEvent.click(view.getByRole("button", { name: "Settings" }));
+  }
+  expect(view.getByRole("button", { name: "Forget artist - song" })).toBeTruthy();
+  expect(view.queryByRole("button", { name: "Forget other - song" })).toBeNull();
+  if (source === "settings") {
+    resolveStartup(settings as Saved);
+    await tick();
+    expect(view.getByRole("button", { name: "Forget artist - song" })).toBeTruthy();
+  }
 });
 
 test("style tabs preview and edit independently of the live layout", async () => {

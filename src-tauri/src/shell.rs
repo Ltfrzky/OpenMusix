@@ -1,12 +1,12 @@
 //! Desktop shell: tray icon, global hotkey and the floating read-along window.
 use crate::app::AppCtx;
-use crate::commands::{nudge_track_offset_inner, set_mode_inner, toggle_mode_inner};
+use crate::commands::{nudge_track_offset_inner, set_mode_inner, toggle_hidden_inner, toggle_mode_inner, HIDDEN_TRACKS_EVENT};
 use crate::settings::Mode;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 pub fn toggle_main(app: &AppHandle) {
@@ -60,6 +60,7 @@ pub enum HotkeyAction {
     ToggleMode,
     NudgeEarlier,
     NudgeLater,
+    ToggleHidden,
 }
 
 /// Register first so a conflict leaves the old binding working. Empty means disabled.
@@ -111,6 +112,9 @@ pub fn register_hotkey(app: &AppHandle, previous: Option<&str>, accel: &str, act
                     // Positive offsets show lyrics earlier, matching the panel timing controls.
                     HotkeyAction::NudgeEarlier => nudge_track_offset_inner(&ctx, 100).map(|_| ()),
                     HotkeyAction::NudgeLater => nudge_track_offset_inner(&ctx, -100).map(|_| ()),
+                    HotkeyAction::ToggleHidden => toggle_hidden_inner(&ctx).map(|list| {
+                        if let Some(list) = list { let _ = app.emit(HIDDEN_TRACKS_EVENT, list); }
+                    }),
                 };
                 if let Err(e) = result { tracing::warn!("hotkey action failed: {e}"); }
             }

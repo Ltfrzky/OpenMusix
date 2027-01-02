@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { Mode, ServerStatus, Settings, Snapshot, Style } from "../lib/types";
-  import { api, onServerStatus, onSnapshot } from "./api";
+  import { api, onHiddenTracks, onServerStatus, onSnapshot } from "./api";
   import NowPlayingCard from "./NowPlayingCard.svelte";
   import Monitor from "./Monitor.svelte";
   import ModeToggle from "./ModeToggle.svelte";
@@ -32,11 +32,20 @@
     // Register listeners first, then read current state: an event fired in between is never lost.
     const snapOff = onSnapshot((s) => (snapshot = s));
     const serverOff = onServerStatus((s) => (server = s));
+    // Retain events even during loading, and distinguish them from local Forget reply edits.
+    const hiddenOff = onHiddenTracks((hiddenTracks) => {
+      latestHiddenTracks = hiddenTracks;
+      hiddenEventRevision = ++revision;
+      edited.hiddenTracks = hiddenEventRevision;
+      if (settings) settings = { ...settings, hiddenTracks };
+    });
     let attempt = 0;
     loadStartup = () => {
       const request = ++attempt;
       const current = () => request === attempt;
       const before = settings;
+      const sent = revision;
+      const tokenSent = ++tokenRequest;
       settingsFailed = false;
       actionError = null;
       snapOff.then(async () => {
@@ -53,8 +62,8 @@
       }).catch((e) => {
         if (current()) actionError = `Could not load server status: ${String(e)}`;
       });
-      api.getSettings().then((s) => {
-        if (current() && settings === before) settings = s;
+      hiddenOff.then(() => api.getSettings()).then((s) => {
+        if (current() && settings === before) accept(s, sent, tokenSent);
       }).catch((e) => {
         if (current() && settings === before) {
           settingsFailed = true;
@@ -65,7 +74,7 @@
     loadStartup();
     return () => {
       attempt++;
-      [snapOff, serverOff].forEach((p) => p.then((off) => off(), () => {}));
+      [snapOff, serverOff, hiddenOff].forEach((p) => p.then((off) => off(), () => {}));
     };
   });
 
@@ -75,6 +84,8 @@
   let pending: Partial<Settings> = {};
   let timer: ReturnType<typeof setTimeout> | undefined;
   let revision = 0;
+  let hiddenEventRevision = 0;
+  let latestHiddenTracks: string[] | null = null;
   let tokenRequest = 0;
   let tokenApplied = 0;
   const edited: Partial<Record<keyof Settings, number>> = {};
@@ -85,11 +96,15 @@
   }
   function accept(saved: Settings, sent: number, tokenSent: number) {
     const local: Partial<Settings> = {};
-    for (const key of Object.keys(edited) as (keyof Settings)[]) {
-      if (edited[key]! > sent || key in pending) Object.assign(local, { [key]: settings![key] });
+    if (settings) {
+      for (const key of Object.keys(edited) as (keyof Settings)[]) {
+        if (edited[key]! > sent || key in pending) Object.assign(local, { [key]: settings[key] });
+      }
+    } else if (latestHiddenTracks !== null) {
+      local.hiddenTracks = latestHiddenTracks;
     }
     // Credentials stay confirmed, but older requests cannot restore a revoked token.
-    if (tokenSent < tokenApplied) local.apiToken = settings!.apiToken;
+    if (tokenSent < tokenApplied && settings) local.apiToken = settings.apiToken;
     else tokenApplied = tokenSent;
     settings = { ...saved, ...local };
   }
@@ -155,11 +170,14 @@
       actionError = String(e);
     }
   }
-  function hideLyrics(hidden: boolean) {
-    if (!settings || !snapshot?.trackKey) return Promise.resolve(null);
-    const key = snapshot.trackKey;
-    const others = settings.hiddenTracks.filter((k) => k !== key);
-    return save({ hiddenTracks: hidden ? [...others, key] : others });
+  async function hideLyrics(hidden: boolean) {
+    if (!snapshot?.trackKey) return null;
+    try {
+      await api.setTrackHidden(snapshot.trackKey, hidden);
+      return null;
+    } catch (e) {
+      return String(e);
+    }
   }
   function setStyle(mode: Mode, s: Style) {
     if (!settings) return;
@@ -169,6 +187,7 @@
   let forgetApplied = 0;
   async function forgetTrack(key: string) {
     const sent = revision;
+    const hiddenSent = hiddenEventRevision;
     const tokenSent = ++tokenRequest;
     const request = ++forgetIssued;
     const saved = await api.forgetTrack(key);
@@ -177,7 +196,10 @@
       forgetApplied = request;
       // Commands run serially: a later forget includes earlier removals.
       // Mark these fields edited again so older saves and refreshes cannot restore them.
-      edit({ trackOffsetsMs: saved.trackOffsetsMs, hiddenTracks: saved.hiddenTracks });
+      edit({
+        trackOffsetsMs: saved.trackOffsetsMs,
+        ...(hiddenEventRevision === hiddenSent ? { hiddenTracks: saved.hiddenTracks } : {}),
+      });
     }
   }
   async function openSettings() {

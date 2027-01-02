@@ -31,6 +31,14 @@ pub fn forget_track_in(settings: &mut Settings, key: &str) {
     settings.hidden_tracks.retain(|saved| saved != key);
 }
 
+/// Change one song only, so callers never send back a whole (possibly stale) list.
+fn set_hidden_in(settings: &mut Settings, key: &str, hidden: bool) {
+    settings.hidden_tracks.retain(|saved| saved != key);
+    if hidden {
+        settings.hidden_tracks.push(key.to_string());
+    }
+}
+
 /// Merge `patch` (partial camelCase JSON) onto `current`, recursing into objects.
 /// Fields the patch doesn't name are kept, so backend-side changes are never clobbered.
 pub fn apply_patch(current: &Settings, patch: serde_json::Value) -> Result<Settings, String> {
@@ -164,7 +172,7 @@ pub async fn update_settings(app: AppHandle, ctx: Ctx<'_>, patch: serde_json::Va
     // Hold through rollback so an older save cannot overwrite a newer port.
     let mut server = ctx.server.lock().await;
     let old = ctx.settings.get();
-    let requested_hotkeys = ["hotkey", "nudgeEarlierHotkey", "nudgeLaterHotkey"].map(|key| patch.get(key).is_some());
+    let requested_hotkeys = ["hotkey", "nudgeEarlierHotkey", "nudgeLaterHotkey", "hideLyricsHotkey"].map(|key| patch.get(key).is_some());
     let mut bad = None;
     let new = ctx
         .settings
@@ -182,10 +190,11 @@ pub async fn update_settings(app: AppHandle, ctx: Ctx<'_>, patch: serde_json::Va
     }
     use shell::HotkeyAction;
     type HotkeyField = fn(&mut Settings) -> &mut String;
-    let bindings: [(&str, &str, HotkeyField, HotkeyAction); 3] = [
+    let bindings: [(&str, &str, HotkeyField, HotkeyAction); 4] = [
         (&old.hotkey, &new.hotkey, |s| &mut s.hotkey, HotkeyAction::ToggleMode),
         (&old.nudge_earlier_hotkey, &new.nudge_earlier_hotkey, |s| &mut s.nudge_earlier_hotkey, HotkeyAction::NudgeEarlier),
         (&old.nudge_later_hotkey, &new.nudge_later_hotkey, |s| &mut s.nudge_later_hotkey, HotkeyAction::NudgeLater),
+        (&old.hide_lyrics_hotkey, &new.hide_lyrics_hotkey, |s| &mut s.hide_lyrics_hotkey, HotkeyAction::ToggleHidden),
     ];
     let mut effects = Vec::new();
     for ((old, new, field, action), retry) in bindings.into_iter().zip(requested_hotkeys) {
@@ -296,8 +305,37 @@ pub fn forget_track_inner(ctx: &AppCtx, key: &str) -> Result<Settings, String> {
 }
 
 #[tauri::command]
-pub fn forget_track(ctx: Ctx<'_>, key: String) -> Result<Settings, String> {
-    forget_track_inner(&ctx, &key)
+pub fn forget_track(app: AppHandle, ctx: Ctx<'_>, key: String) -> Result<Settings, String> {
+    let settings = forget_track_inner(&ctx, &key)?;
+    let _ = app.emit(HIDDEN_TRACKS_EVENT, &settings.hidden_tracks);
+    Ok(settings)
+}
+
+/// The panel keeps its own settings copy, so tell it about every change to the list.
+pub const HIDDEN_TRACKS_EVENT: &str = "hidden-tracks";
+
+pub fn set_track_hidden_inner(ctx: &AppCtx, key: &str, hidden: bool) -> Result<Vec<String>, String> {
+    let settings = ctx.settings.update(|s| set_hidden_in(s, key, hidden)).map_err(err)?;
+    ctx.sync_settings();
+    Ok(settings.hidden_tracks)
+}
+
+/// Flip the current song; `None` when nothing is playing.
+pub fn toggle_hidden_inner(ctx: &AppCtx) -> Result<Option<Vec<String>>, String> {
+    let Some(key) = ctx.hub.current().track_key else { return Ok(None) };
+    let settings = ctx.settings.update(|s| {
+        let hidden = s.hidden_tracks.contains(&key);
+        set_hidden_in(s, &key, !hidden);
+    }).map_err(err)?;
+    ctx.sync_settings();
+    Ok(Some(settings.hidden_tracks))
+}
+
+#[tauri::command]
+pub fn set_track_hidden(app: AppHandle, ctx: Ctx<'_>, key: String, hidden: bool) -> Result<(), String> {
+    let list = set_track_hidden_inner(&ctx, &key, hidden)?;
+    let _ = app.emit(HIDDEN_TRACKS_EVENT, list);
+    Ok(())
 }
 
 #[tauri::command]
@@ -671,6 +709,56 @@ mod tests {
         assert_eq!(saved.nudge_later_hotkey, "Ctrl+Alt+F8");
         assert_eq!(saved.global_offset_ms, 250);
     }
+    fn hidden_ctx(root: &std::path::Path) -> AppCtx {
+        use crate::lyrics::{LrclibClient, LyricsService};
+        let roman = Arc::new(crate::roman::Romanizer::new());
+        AppCtx {
+            settings: crate::settings::SettingsStore::load(root.join("settings.json")),
+            hub: Arc::new(crate::hub::Hub::new(Default::default())),
+            lyrics: Arc::new(LyricsService::new(root.join("lyrics"), root.join("cache"),
+                LrclibClient::new(url::Url::parse("http://127.0.0.1:9").unwrap()))),
+            server: tokio::sync::Mutex::new((ServerStatus::Running { port: 7878 }, None)),
+            oauth: Arc::new(crate::server::NoSpotify),
+            spotify: Arc::new(crate::spotify_auth::SpotifyAuth::with_keyring_user("hidden-test")),
+            playback_tx: tokio::sync::mpsc::channel(1).0,
+            spotify_used: tokio::sync::watch::channel(false).0,
+            system_changed: Arc::new(tokio::sync::Notify::new()),
+            packs: Arc::new(crate::roman::packs::PackManager::new(root.join("packs"), vec![], roman.clone())),
+            roman,
+        }
+    }
+
+    #[test] fn toggling_hidden_lyrics_persists_and_broadcasts_the_current_song() {
+        let d = tempfile::tempdir().unwrap();
+        let ctx = hidden_ctx(d.path());
+        ctx.settings.update(|s| s.hidden_tracks = vec!["other|song".into()]).unwrap();
+
+        // Nothing playing: nothing changes.
+        assert_eq!(toggle_hidden_inner(&ctx).unwrap(), None);
+        assert_eq!(ctx.settings.get().hidden_tracks, ["other|song"]);
+
+        ctx.hub.modify(|s| s.track_key = Some("artist|song".into()));
+        assert_eq!(toggle_hidden_inner(&ctx).unwrap().unwrap(), ["artist|song", "other|song"]);
+        assert!(ctx.hub.current().lyrics_hidden);
+        assert_eq!(crate::settings::SettingsStore::load(d.path().join("settings.json")).get().hidden_tracks, ["artist|song", "other|song"]);
+
+        assert_eq!(toggle_hidden_inner(&ctx).unwrap().unwrap(), ["other|song"]);
+        assert!(!ctx.hub.current().lyrics_hidden);
+        assert_eq!(crate::settings::SettingsStore::load(d.path().join("settings.json")).get().hidden_tracks, ["other|song"]);
+    }
+
+    #[test] fn hiding_another_song_keeps_a_hotkey_toggle() {
+        let d = tempfile::tempdir().unwrap();
+        let ctx = hidden_ctx(d.path());
+        ctx.hub.modify(|s| s.track_key = Some("artist|song".into()));
+        toggle_hidden_inner(&ctx).unwrap();
+
+        assert_eq!(set_track_hidden_inner(&ctx, "other|song", true).unwrap(), ["artist|song", "other|song"]);
+        assert_eq!(set_track_hidden_inner(&ctx, "other|song", true).unwrap(), ["artist|song", "other|song"]);
+        assert_eq!(set_track_hidden_inner(&ctx, "other|song", false).unwrap(), ["artist|song"]);
+        assert!(ctx.hub.current().lyrics_hidden);
+    }
+
     #[test] fn nudge_extreme_deltas_do_not_overflow() {
         let mut map = HashMap::from([("k".into(), 100)]);
         assert_eq!(apply_nudge(&mut map, "k", i32::MAX), 2000);

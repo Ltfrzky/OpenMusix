@@ -21,11 +21,12 @@
   let portError: string | null = $state(null);
   let portSuccess: string | null = $state(null);
   let hotkeyError: string | null = $state(null);
-  type HotkeyField = "hotkey" | "nudgeEarlierHotkey" | "nudgeLaterHotkey";
+  type HotkeyField = "hotkey" | "nudgeEarlierHotkey" | "nudgeLaterHotkey" | "hideLyricsHotkey";
   const hotkeys: { field: HotkeyField; label: string }[] = [
     { field: "hotkey", label: "Switch-layout hotkey" },
     { field: "nudgeEarlierHotkey", label: "Nudge lyrics earlier (+100 ms)" },
     { field: "nudgeLaterHotkey", label: "Nudge lyrics later (−100 ms)" },
+    { field: "hideLyricsHotkey", label: "Hide / show lyrics for this song" },
   ];
   let recording = $state<HotkeyField | null>(null);
   let toast: string | null = $state(null);
@@ -162,7 +163,7 @@
         </div>
       </div>
     {/each}
-    <p class="hint">Nudge hotkeys are off by default. Choose shortcuts that your games and streaming tools don't use.</p>
+    <p class="hint">Nudge and hide hotkeys are off by default. Choose shortcuts that your games and streaming tools don't use.</p>
     {#if hotkeyError}<p class="hint err" role="alert">{hotkeyError}</p>{/if}
     <label class="switch"><span>Hide the overlay when paused or nothing is playing</span><input type="checkbox" checked={settings.hideWhenIdle} onchange={(e) => saveToggle({ hideWhenIdle: e.currentTarget.checked })} /></label>
     <label class="switch"><span>Show plain lyrics when no synced version exists</span><input type="checkbox" checked={settings.showPlainLyrics} onchange={(e) => saveToggle({ showPlainLyrics: e.currentTarget.checked })} /></label>

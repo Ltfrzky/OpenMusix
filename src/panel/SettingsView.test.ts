@@ -194,6 +194,7 @@ test.each([null, "Port 9000 is already in use."])("a stale port save returning %
 test.each([
   ["Nudge lyrics earlier (+100 ms)", "nudgeEarlierHotkey"],
   ["Nudge lyrics later (−100 ms)", "nudgeLaterHotkey"],
+  ["Hide / show lyrics for this song", "hideLyricsHotkey"],
 ])("records and clears %s", async (label, field) => {
   const onSave = vi.fn(async () => null);
   const { getByRole } = render(SettingsView, { settings: { ...settings, [field]: "Ctrl+Alt+F7" }, onSave });
@@ -203,6 +204,12 @@ test.each([
   expect(onSave).toHaveBeenLastCalledWith({ [field]: "Ctrl+Alt+F8" });
   await fireEvent.click(getByRole("button", { name: `Clear ${label}` }));
   expect(onSave).toHaveBeenLastCalledWith({ [field]: "" });
+});
+
+test("the hide lyrics shortcut is off by default", () => {
+  const view = render(SettingsView, { settings: { ...settings, hideLyricsHotkey: "" }, onSave: async () => null });
+  expect(view.getByRole("button", { name: "Hide / show lyrics for this song" }).textContent).toContain("Not set");
+  expect(view.getByRole("button", { name: "Clear Hide / show lyrics for this song" })).toHaveProperty("disabled", true);
 });
 
 test("recorder reports binding conflicts and Escape cancels recording", async () => {

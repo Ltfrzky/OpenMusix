@@ -7,7 +7,7 @@ import { PRESETS } from "../src/lib/presets";
 import type { Settings, Snapshot } from "../src/lib/types";
 
 let settings: Settings = {
-  port: 7878, hotkey: "Ctrl+Alt+L", mode: "focus", globalOffsetMs: 0, trackOffsetsMs: {},
+  port: 7878, hotkey: "Ctrl+Alt+L", hideLyricsHotkey: "", mode: "focus", globalOffsetMs: 0, trackOffsetsMs: {},
   styles: { focus: PRESETS.spotlight, widget: PRESETS.glass }, showPlainLyrics: false, hideWhenIdle: false,
   startWithWindows: false, minimizeToTray: true, floatingWindow: false, spotifyClientId: null,
   romanize: { enabled: false, display: "below" },
@@ -21,6 +21,12 @@ mockIPC(
     switch (cmd) {
       case "get_settings": return settings;
       case "update_settings": settings = { ...settings, ...(a.patch as Partial<Settings>) }; return settings;
+      case "set_track_hidden": {
+        const others = (settings.hiddenTracks ?? []).filter((k) => k !== a.key);
+        settings = { ...settings, hiddenTracks: a.hidden ? [...others, a.key as string] : others };
+        emit("hidden-tracks", settings.hiddenTracks);
+        return null;
+      }
       case "set_mode": settings = { ...settings, mode: a.mode as Settings["mode"] }; return null;
       case "get_snapshot": return snapshot;
       case "get_server_status": return new URLSearchParams(location.search).has("busy") ? { state: "portInUse", port: 7878 } : { state: "running", port: 7878 };
