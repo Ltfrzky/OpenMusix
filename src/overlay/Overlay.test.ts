@@ -342,3 +342,46 @@ test.each(["focus", "widget"] as const)("%s off preserves original text and roma
   expect(container.querySelector(".om-word")).toBeNull();
   expect(container.querySelector(".current")?.textContent?.trim()).toBe("Roman first");
 });
+
+test.each([["fits", 300], ["overflows", 2000]])("plain lyrics that %s animate only when they need to", async (_, textHeight) => {
+  vi.useFakeTimers();
+  const raf = animationFrames();
+  let resize = () => {};
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(cb: () => void) { resize = cb; }
+    observe() {}
+    disconnect() {}
+  });
+  const snapshot = snap({ status: "ready", result: { kind: "plainOnly", value: "plain words" } }, { showPlainLyrics: true });
+  const { container, rerender } = render(Overlay, { snapshot });
+  const fake = (selector: string, name: string, value: number) =>
+    Object.defineProperty(container.querySelector(selector)!, name, { configurable: true, value });
+  fake(".om-focus", "clientHeight", 1000);
+  fake(".plain", "offsetHeight", textHeight);
+  resize();
+  await vi.advanceTimersByTimeAsync(100);
+  if (textHeight < 720) {
+    expect(raf).not.toHaveBeenCalled();
+    return;
+  }
+  const y = () => Number(/-?[\d.]+(?=px)/.exec(container.querySelector<HTMLElement>(".plain")!.style.transform)![0]);
+  const before = y();
+  await vi.advanceTimersByTimeAsync(20000);
+  expect(y()).toBeLessThan(before);
+
+  // Offsets move the text too, and a paused song holds still.
+  const paused = { ...snapshot, nowPlaying: { ...snapshot.nowPlaying!, positionMs: 100000, sampledAt: Date.now(), isPlaying: false } };
+  await rerender({ snapshot: { ...paused, globalOffsetMs: 20000, trackOffsetMs: 30000 } });
+  expect(y()).toBeCloseTo(-0.75 * (textHeight - 720));
+  let calls = raf.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(raf).toHaveBeenCalledTimes(calls);
+
+  for (const stop of [{ disconnected: true }, { pinnedMode: "widget" as const }]) {
+    await rerender({ snapshot, disconnected: false, pinnedMode: "focus", ...stop });
+    await vi.advanceTimersByTimeAsync(16);
+    calls = raf.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(raf).toHaveBeenCalledTimes(calls);
+  }
+});

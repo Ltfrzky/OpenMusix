@@ -19,6 +19,7 @@
   const clock = new PlaybackClock();
   let index = $state(-1);
   let positionMs = $state(0);
+  let plainOverflows = $state(false);
 
   $effect.pre(() => {
     const np = snapshot?.nowPlaying;
@@ -66,7 +67,9 @@
   $effect(() => {
     const s = snapshot;
     const ls = lines;
-    const animate = !!s?.nowPlaying?.isPlaying && ls.length > 0 && !disconnected;
+    // Synced lines always follow the clock; plain text only while Focus is scrolling it.
+    const scrollsPlain = mode === "focus" && plainText !== null && plainOverflows && !!s?.nowPlaying?.track.durationMs;
+    const animate = !!s?.nowPlaying?.isPlaying && (ls.length > 0 || scrollsPlain) && !disconnected;
     let id = 0;
     const loop = () => {
       const position = s?.nowPlaying ? effectivePosition(clock, Date.now(), s.globalOffsetMs, s.trackOffsetMs) : 0;
@@ -90,7 +93,7 @@
   >
     {#if np}
       {#if mode === "focus"}
-        <FocusView {lines} {index} {style} {positionMs} track={np.track} {message} {plainText} {roman} {display} />
+        <FocusView {lines} {index} {style} {positionMs} track={np.track} {message} {plainText} {roman} {display} bind:plainOverflows />
       {:else}
         <WidgetView {lines} {index} {style} {positionMs} track={np.track} {message} {plainText} {artUrl} {roman} {display} />
       {/if}
