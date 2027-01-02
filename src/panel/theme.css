@@ -29,6 +29,7 @@
   /* Chip fill dark enough for white 12px text (about 5.9:1). */
   --onair-fill: #b8323f;
   --onair-ink: #fde3e4;
+  --error-ink: #ff938a;
   --live: #4fd897;
   --live-ink: #87e6c1;
   --warn-bg: rgba(209, 70, 81, 0.12);
@@ -92,6 +93,25 @@ p {
   font-size: 12.5px;
   line-height: 1.45;
   text-wrap: pretty;
+}
+.err {
+  position: relative;
+  color: var(--error-ink);
+  padding-left: calc(1.6em + var(--err-inset, 0px));
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.err::before {
+  content: "error";
+  content: "error" / "";
+  position: absolute;
+  top: calc(0.125em + var(--err-inset, 0px));
+  left: var(--err-inset, 0px);
+  font-family: "Material Symbols Rounded";
+  font-size: 1.2em;
+  line-height: 1;
+  font-variation-settings: "FILL" 0, "wght" 400, "opsz" 20;
 }
 .card {
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.02), transparent 120px), var(--booth-raised);

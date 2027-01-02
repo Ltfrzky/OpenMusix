@@ -29,6 +29,7 @@
   ];
   let recording = $state<HotkeyField | null>(null);
   let toast: string | null = $state(null);
+  let actionError: string | null = $state(null);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let actionRevision = 0;
   onDestroy(() => {
@@ -110,17 +111,21 @@
 
   async function run(fn: () => Promise<unknown>, done: string) {
     const revision = ++actionRevision;
+    actionError = null;
+    let failed = false;
     let message: string;
     try {
       await fn();
       message = done;
     } catch (e) {
       message = String(e);
+      failed = true;
     }
     if (revision !== actionRevision) return;
     clearTimeout(toastTimer);
-    toast = message;
-    toastTimer = setTimeout(() => (toast = null), 2000);
+    actionError = failed ? message : null;
+    toast = failed ? null : message;
+    if (!failed) toastTimer = setTimeout(() => (toast = null), 2000);
   }
 </script>
 
@@ -188,6 +193,7 @@
       <button class="btn" onclick={() => run(api.openLyricsFolder, "Opened")}><span class="icon" aria-hidden="true">folder_open</span>Open lyrics folder</button>
       <button class="btn" onclick={() => run(api.clearCache, "Cache cleared")}><span class="icon" aria-hidden="true">delete</span>Clear lyrics cache</button>
       <span class="hint" role="status">{toast}</span>
+      {#if actionError}<span class="hint err" role="alert">{actionError}</span>{/if}
     </div>
   </section>
 
@@ -276,9 +282,6 @@
   .inline .btn:not(.recorder) {
     min-width: 64px;
   }
-  .err {
-    color: var(--onair-ink);
-  }
   .actions {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -292,7 +295,8 @@
   .actions [role="status"]:empty {
     display: none;
   }
-  .actions [role="status"] {
+  .actions [role="status"],
+  .actions [role="alert"] {
     grid-column: 1 / -1;
   }
   code {

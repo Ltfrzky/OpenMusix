@@ -43,15 +43,24 @@ test("idle has no reload button", () => {
   expect(queryByRole("button", { name: "Reload" })).toBeNull();
 });
 
-test("reload errors are shown", async () => {
+test("reload errors are announced and clear on retry and track change", async () => {
   vi.mocked(invoke).mockRejectedValueOnce("Reload unavailable");
-  const { getByRole, getByText, queryByText, rerender } = render(NowPlayingCard, { snapshot, artBase: "" });
+  const { getByRole, queryByRole, rerender } = render(NowPlayingCard, { snapshot, artBase: "" });
   await fireEvent.click(getByRole("button", { name: "Reload" }));
-  expect(getByText("Reload unavailable")).toBeTruthy();
+  expect(getByRole("alert").textContent).toBe("Reload unavailable");
   await rerender({ snapshot: { ...snapshot }, artBase: "" });
-  expect(getByText("Reload unavailable")).toBeTruthy();
+  expect(getByRole("alert").textContent).toBe("Reload unavailable");
+  let finish!: () => void;
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+  await fireEvent.click(getByRole("button", { name: "Reload" }));
+  expect(queryByRole("alert")).toBeNull();
+  finish();
+  await waitFor(() => expect((getByRole("button", { name: "Reload" }) as HTMLButtonElement).disabled).toBe(false));
+  vi.mocked(invoke).mockRejectedValueOnce("Reload unavailable");
+  await fireEvent.click(getByRole("button", { name: "Reload" }));
+  expect(getByRole("alert").textContent).toBe("Reload unavailable");
   await rerender({ snapshot: { ...snapshot, trackKey: "artist|next" }, artBase: "" });
-  expect(queryByText("Reload unavailable")).toBeNull();
+  expect(queryByRole("alert")).toBeNull();
 });
 
 

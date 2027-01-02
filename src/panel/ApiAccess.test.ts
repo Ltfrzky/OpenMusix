@@ -23,7 +23,8 @@ test("regeneration saves 256 random bits and reports failure without changing di
   await fireEvent.click(view.getByText("Regenerate token"));
   expect(random).toHaveBeenCalled();
   expect(onSave).toHaveBeenCalledWith({ apiToken: expect.stringMatching(/^[a-f0-9]{64}$/) });
-  expect(view.getByRole("status").textContent).toBe("Disk full");
+  expect(view.getByRole("alert").textContent).toBe("Disk full");
+  expect(view.getByRole("alert").classList.contains("err")).toBe(true);
   expect((view.getByLabelText("API token") as HTMLInputElement).value).toBe("a".repeat(64));
 });
 
@@ -32,11 +33,14 @@ test("clipboard failure offers manual copy and successful save shows the new tok
   const onSave = vi.fn(async (_patch: { apiToken?: string }) => null);
   const view = render(ApiAccess, { port: 7878, token: "a".repeat(64), onSave });
   await fireEvent.click(view.getByText("Copy API URL"));
-  expect(view.getByRole("status").textContent).toContain("Copy failed");
+  expect(view.getByRole("alert").textContent).toBe("Copy failed. Select the API URL and copy it manually.");
+  expect(view.getByRole("alert").classList.contains("err")).toBe(true);
   await fireEvent.click(view.getByText("Regenerate token"));
   const token = onSave.mock.calls[0]?.[0];
   await view.rerender({ port: 7878, token: token!.apiToken!, onSave });
   expect(view.getByRole("status").textContent).toContain("Token regenerated");
+  expect(view.getByRole("status").classList.contains("err")).toBe(false);
+  expect(view.queryByRole("alert")).toBeNull();
 });
 
 
@@ -69,5 +73,21 @@ test("disables both copy buttons until a rejecting regenerate save settles", asy
   reject(new Error("Disk full"));
   await vi.waitFor(() => expect(copyUrl.disabled).toBe(false));
   expect(copyToken.disabled).toBe(false);
-  expect(view.getByRole("status").textContent).toContain("Could not regenerate");
+  expect(view.getByRole("alert").textContent).toBe("Could not regenerate the API token. Try again.");
+  expect(view.getByRole("alert").classList.contains("err")).toBe(true);
+});
+
+test.each(["returned", "thrown"])("a successful copy clears a %s regeneration failure", async (failure) => {
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn().mockResolvedValue(undefined) } });
+  const onSave = vi.fn(async () => {
+    if (failure === "thrown") throw new Error("Disk full");
+    return "Disk full";
+  });
+  const view = render(ApiAccess, { port: 7878, token: "confirmed", onSave });
+  await fireEvent.click(view.getByText("Regenerate token"));
+  expect(view.getByRole("alert").classList.contains("err")).toBe(true);
+  await fireEvent.click(view.getByText("Copy token"));
+  expect(view.queryByRole("alert")).toBeNull();
+  expect(view.getByRole("status").textContent).toBe("Copied.");
+  expect(view.getByRole("status").classList.contains("err")).toBe(false);
 });

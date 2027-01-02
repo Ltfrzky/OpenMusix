@@ -349,3 +349,50 @@ test("a stale action cannot replace the latest message", async () => {
   await tick();
   expect(getByText("Cache cleared").getAttribute("role")).toBe("status");
 });
+
+test.each([
+  ["openLyricsFolder", "Open lyrics folder"],
+  ["clearCache", "Clear lyrics cache"],
+] as const)("%s failures stay announced until the next action", async (method, label) => {
+  vi.useFakeTimers();
+  const action = vi.spyOn(api, method).mockResolvedValueOnce(undefined).mockRejectedValueOnce("Lyrics action failed");
+  const view = render(SettingsView, { settings, onSave: async () => null });
+  const button = view.getByRole("button", { name: new RegExp(label) });
+  await fireEvent.click(button);
+  const status = view.getByText(method === "clearCache" ? "Cache cleared" : "Opened");
+  await vi.advanceTimersByTimeAsync(1000);
+  await fireEvent.click(button);
+  const alert = view.getByRole("alert");
+  expect(alert.textContent).toBe("Lyrics action failed");
+  expect(alert.classList.contains("hint")).toBe(true);
+  expect(alert.classList.contains("err")).toBe(true);
+  expect(alert.parentElement?.classList.contains("actions")).toBe(true);
+  expect(status.isConnected).toBe(true);
+  expect(status.textContent).toBe("");
+  await vi.advanceTimersByTimeAsync(5000);
+  await tick();
+  expect(view.getByRole("alert")).toBe(alert);
+  let resolve!: () => void;
+  action.mockImplementationOnce(() => new Promise<void>((r) => { resolve = r; }));
+  await fireEvent.click(button);
+  expect(view.queryByRole("alert")).toBeNull();
+  await act(() => resolve());
+  expect(status.isConnected).toBe(true);
+  expect(status.textContent).toBe(method === "clearCache" ? "Cache cleared" : "Opened");
+  expect(status.classList.contains("err")).toBe(false);
+  await vi.advanceTimersByTimeAsync(2000);
+  await tick();
+  expect(status.textContent).toBe("");
+});
+
+test("a stale action failure cannot replace the latest success", async () => {
+  let reject!: (reason: unknown) => void;
+  vi.spyOn(api, "openLyricsFolder").mockImplementationOnce(() => new Promise<void>((_resolve, r) => { reject = r; }));
+  vi.spyOn(api, "clearCache").mockResolvedValue(undefined);
+  const view = render(SettingsView, { settings, onSave: async () => null });
+  await fireEvent.click(view.getByRole("button", { name: /Open lyrics folder/ }));
+  await fireEvent.click(view.getByRole("button", { name: /Clear lyrics cache/ }));
+  await act(() => reject("Old failure"));
+  expect(view.queryByRole("alert")).toBeNull();
+  expect(view.getByText("Cache cleared").getAttribute("role")).toBe("status");
+});

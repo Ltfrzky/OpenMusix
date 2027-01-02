@@ -219,7 +219,7 @@
     {#if np}
       {#if savedPath}<p class="roman-hint" role="status">Saved to {savedPath}</p>{/if}
       {#if saveError}<p class="roman-hint err" role="alert">{saveError}</p>{/if}
-      {#if reloadError}<p class="roman-hint err">{reloadError}</p>{/if}
+      {#if reloadError}<p class="roman-hint err" role="alert">{reloadError}</p>{/if}
       {#if hideError}<p class="roman-hint err" role="alert">{hideError}</p>{/if}
       {#each missing as id (id)}
         {@const pack = packs[id]}
@@ -454,10 +454,20 @@
     align-items: center;
     flex-wrap: wrap;
     margin-top: 2px;
-    color: var(--ink-2);
     font-size: 12px;
   }
+  .roman-hint:not(.err) {
+    color: var(--ink-2);
+  }
   .roman-hint.err {
-    color: var(--onair-ink);
+    --err-inset: var(--sp-1);
+    display: block;
+    background: var(--booth-inset);
+    border-radius: var(--r-sm);
+    padding-top: var(--sp-1);
+    padding-right: var(--sp-2);
+    padding-bottom: var(--sp-1);
+    width: fit-content;
+    max-width: 100%;
   }
 </style>
